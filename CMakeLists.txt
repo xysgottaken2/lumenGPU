@@ -58,3 +58,12 @@ add_executable(LumenDraco native/draco_decode.cpp)
 target_include_directories(LumenDraco PRIVATE "${draco_SOURCE_DIR}/src" "${CMAKE_BINARY_DIR}")
 target_link_libraries(LumenDraco PRIVATE draco::draco)
 add_custom_command(TARGET LumenDraco POST_BUILD COMMAND "$<TARGET_FILE:LumenDraco>" --self-test VERBATIM)
+
+# Cooperative graphics capture experiment, no injection or game attachment.
+add_executable(LumenCaptureLab native/capture_lab_demo.cpp)
+target_link_libraries(LumenCaptureLab PRIVATE d3d11 dxgi d3dcompiler user32)
+add_executable(LumenCaptureLabTest tests/capture_lab_test.cpp)
+if(MSVC)
+ target_compile_options(LumenCaptureLabTest PRIVATE /UNDEBUG)
+endif()
+add_custom_command(TARGET LumenCaptureLabTest POST_BUILD COMMAND "$<TARGET_FILE:LumenCaptureLabTest>" VERBATIM)
