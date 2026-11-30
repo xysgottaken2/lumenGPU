@@ -1,0 +1,39 @@
+name: Build Lumen Universal Lite
+on:
+  workflow_dispatch:
+  push:
+    branches: [lumen-universal-lite-v0.1]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build application
+        shell: pwsh
+        run: |
+          cmake -S lite -B lite-build -G "Visual Studio 17 2022" -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build lite-build --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile all shader entry points
+        shell: pwsh
+        run: |
+          $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $fxc = Get-ChildItem $kits -Directory | Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'x64\fxc.exe' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $fxc) { throw 'FXC missing' }
+          foreach ($entry in @('vs','clean','trace','present')) {
+            $profile = if ($entry -eq 'vs') { 'vs_5_0' } else { 'ps_5_0' }
+            & $fxc /nologo /T $profile /E $entry /O3 /Fo "lite-build/$entry.cso" lite/lite.hlsl
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LumenLite-0.1-Windows-x64
+          path: |
+            lite-build/Release/LumenLite.exe
+            lite-build/Release/lite.hlsl
+            lite-build/Release/LITE-README.md
+          if-no-files-found: error
