@@ -43,6 +43,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: LumenCaptureLab-0.2-Windows-x64
+          name: LumenUniversal-0.3-Windows-x64
           path: dist/
           if-no-files-found: error
