@@ -280,7 +280,7 @@ int wmain(int argc,wchar_t** argv) {
         ShowWindow(h,SW_SHOW);
         // Supported WGC output exclusion (Windows 10 2004+). Never capture our output on purpose.
         DWORD affinity=0;
-        if(!SetWindowDisplayAffinity(h,0x11)||!GetWindowDisplayAffinity(h,&affinity)||affinity!=0x11){
+        if(!SetWindowDisplayAffinity(h,0x11)||(GetWindowDisplayAffinity(h,&affinity)&&affinity!=0x11)){
             DestroyWindow(h);
             throw std::runtime_error("Output capture exclusion unavailable; Windows 10 2004 or newer is required.");
         }
