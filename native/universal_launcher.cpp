@@ -10,11 +10,12 @@
 namespace {
 HWND apiBox,targetBox,status;HFONT font,big;HBRUSH bg;HANDLE viewer;std::filesystem::path root;
 struct Target{DWORD pid;uint32_t api;std::wstring name;};std::vector<Target> targets;
-const wchar_t* apis[]={L"Auto (cooperative)",L"DirectX 11",L"Vulkan (resource test)",L"DirectX 9 - planned",L"DirectX 10 - planned",L"DirectX 12 - planned",L"OpenGL - planned"};
+const wchar_t* apis[]={L"Auto (cooperative)",L"DirectX 11",L"Vulkan (resource test)",L"DirectX 9 - planned",L"DirectX 10 - planned",L"DirectX 12 - planned",L"OpenGL - planned",L"Roblox Studio (exporter)",L"Minecraft Java (Fabric)",L"Roblox Player - pending approval"};
 void message(const wchar_t* s){SetWindowTextW(status,s);}
 void add(Target t){auto s=t.name+(t.pid?L" | PID "+std::to_wstring(t.pid):L" | start new");SendMessageW(targetBox,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(s.c_str()));targets.push_back(t);}
 void refresh(){
  targets.clear();SendMessageW(targetBox,CB_RESETCONTENT,0,0);int a=int(SendMessageW(apiBox,CB_GETCURSEL,0,0));
+ if(a>=7){if(a==7||a==8){add({0,100,a==7?L"Roblox Studio exporter":L"Minecraft Fabric exporter"});SendMessageW(targetBox,CB_SETCURSEL,0,0);message(a==7?L"Install the Studio exporter, then Play.":L"Install the Fabric mod, enter a private world, press F8.");}else message(L"Roblox Player integration unavailable; awaiting a supported interface.");return;}
  if(a==0||a==1)add({0,lab::dx11,L"LumenCaptureLab.exe"});
  if(a==0||a==2)add({0,lab::vulkan,L"LumenVulkanLab.exe"});
  HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
@@ -32,7 +33,15 @@ bool spawn(const std::filesystem::path& path,const std::wstring& args,PROCESS_IN
 void launch(){
  if(viewer){if(WaitForSingleObject(viewer,0)==WAIT_TIMEOUT){message(L"Close the current renderer before launching another.");return;}CloseHandle(viewer);viewer=nullptr;}
  int i=int(SendMessageW(targetBox,CB_GETCURSEL,0,0));if(i<0||size_t(i)>=targets.size()){message(L"Select a supported source.");return;}
- Target t=targets[i];PROCESS_INFORMATION src{},dst{};if(!t.pid){if(!spawn(root/t.name,L"",src)){message(L"Source executable unavailable.");return;}t.pid=src.dwProcessId;CloseHandle(src.hThread);CloseHandle(src.hProcess);}
+ Target t=targets[i];PROCESS_INFORMATION src{},dst{};
+ if(t.api==100){
+  if(!spawn(root/L"LumenBridge.exe",L"",src)){message(L"Local bridge unavailable.");return;}
+  CloseHandle(src.hThread);
+  if(!spawn(root/L"LumenGPU.exe",L"",dst)){CloseHandle(src.hProcess);message(L"Renderer unavailable. Close the bridge console.");return;}
+  CloseHandle(src.hProcess);CloseHandle(dst.hThread);viewer=dst.hProcess;
+  message(L"Local bridge started. Enable the exporter in your game. Close bridge when done.");return;
+ }
+ if(!t.pid){if(!spawn(root/t.name,L"",src)){message(L"Source executable unavailable.");return;}t.pid=src.dwProcessId;CloseHandle(src.hThread);CloseHandle(src.hProcess);}
  if(!spawn(root/L"LumenGPU.exe",L"--capture-lab "+std::to_wstring(t.pid),dst)){message(L"Could not launch DXR renderer.");return;}CloseHandle(dst.hThread);viewer=dst.hProcess;message(L"F2 in Lumen: WASD + mouse. Esc releases.");
 }
 HWND ctl(HWND h,const wchar_t* type,const wchar_t* title,DWORD style,int x,int y,int width,int height,int id=0){auto c=CreateWindowW(type,title,WS_CHILD|WS_VISIBLE|style,x,y,width,height,h,reinterpret_cast<HMENU>(INT_PTR(id)),GetModuleHandleW(nullptr),nullptr);SendMessageW(c,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);return c;}
@@ -40,7 +49,7 @@ LRESULT CALLBACK wnd(HWND h,UINT m,WPARAM w,LPARAM l){
  switch(m){
  case WM_CREATE:{
   auto a=ctl(h,L"STATIC",L"LUMEN UNIVERSAL",0,32,24,480,42);SendMessageW(a,WM_SETFONT,reinterpret_cast<WPARAM>(big),TRUE);
-  ctl(h,L"STATIC",L"0.3 / LumenSDK / DX12 + DXR output",0,34,72,485,25);
+  ctl(h,L"STATIC",L"0.4 preview / LumenSDK / DX12 + DXR output",0,34,72,485,25);
   ctl(h,L"STATIC",L"SOURCE GRAPHICS API",0,34,115,460,24);apiBox=ctl(h,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,34,140,475,230,10);
   for(auto n:apis)SendMessageW(apiBox,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(n));SendMessageW(apiBox,CB_SETCURSEL,0,0);
   ctl(h,L"STATIC",L"TARGET APPLICATION / PROCESS",0,34,190,460,24);targetBox=ctl(h,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,34,215,475,210,11);
@@ -53,5 +62,5 @@ LRESULT CALLBACK wnd(HWND h,UINT m,WPARAM w,LPARAM l){
 }}
 int main(){wchar_t exe[32768]{};GetModuleFileNameW(nullptr,exe,32768);root=std::filesystem::path(exe).parent_path();
  bg=CreateSolidBrush(RGB(24,21,33));font=CreateFontW(-17,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");big=CreateFontW(-30,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
- WNDCLASSW c{};c.lpfnWndProc=wnd;c.hInstance=GetModuleHandleW(nullptr);c.hCursor=LoadCursor(nullptr,IDC_ARROW);c.hbrBackground=bg;c.lpszClassName=L"LumenUniversalLauncher03";RegisterClassW(&c);
- HWND h=CreateWindowW(c.lpszClassName,L"Lumen Universal 0.3",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,CW_USEDEFAULT,CW_USEDEFAULT,560,440,nullptr,nullptr,c.hInstance,nullptr);if(!h)return 1;ShowWindow(h,SW_SHOW);MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}DeleteObject(font);DeleteObject(big);DeleteObject(bg);return 0;}
+ WNDCLASSW c{};c.lpfnWndProc=wnd;c.hInstance=GetModuleHandleW(nullptr);c.hCursor=LoadCursor(nullptr,IDC_ARROW);c.hbrBackground=bg;c.lpszClassName=L"LumenUniversalLauncher04";RegisterClassW(&c);
+ HWND h=CreateWindowW(c.lpszClassName,L"Lumen Universal 0.4 preview",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,CW_USEDEFAULT,CW_USEDEFAULT,560,440,nullptr,nullptr,c.hInstance,nullptr);if(!h)return 1;ShowWindow(h,SW_SHOW);MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}DeleteObject(font);DeleteObject(big);DeleteObject(bg);return 0;}
