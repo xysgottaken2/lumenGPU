@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "lumen_minecraft",
+  "version": "0.4.0",
+  "name": "Lumen Minecraft",
+  "description": "Opt-in local scene exporter for Lumen Universal.",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "dev.lumen.MinecraftExporter"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.14",
+    "minecraft": "1.21.1",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
