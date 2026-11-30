@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.21)
+project(LumenUniversalLite LANGUAGES CXX)
+if(NOT WIN32)
+  message(FATAL_ERROR "Windows 10/11 and Windows SDK required")
+endif()
+add_executable(LumenLite main.cpp)
+target_compile_features(LumenLite PRIVATE cxx_std_20)
+target_compile_definitions(LumenLite PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(LumenLite PRIVATE d3d11 dxgi d3dcompiler windowsapp user32)
+if(MSVC)
+  target_compile_options(LumenLite PRIVATE /W4 /EHsc)
+endif()
+add_custom_command(TARGET LumenLite POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/lite.hlsl" "$<TARGET_FILE_DIR:LumenLite>/lite.hlsl"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/README.md" "$<TARGET_FILE_DIR:LumenLite>/LITE-README.md")
