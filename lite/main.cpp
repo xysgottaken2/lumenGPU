@@ -30,7 +30,7 @@ using Clock=std::chrono::steady_clock;
 struct Params {
     float pixel[2],sourcePixel[2];
     uint32_t frame,rays,steps,flags;
-    float strength,temporal,padding[2];
+    float strength,temporal,sunAngles[2];
 };
 static_assert(sizeof(Params)==48);
 struct Target {
@@ -59,12 +59,14 @@ struct App {
     GraphicsCaptureItem item{nullptr};
     Direct3D11CaptureFramePool pool{nullptr};
     GraphicsCaptureSession session{nullptr};
-    Target source,filtered,accum[2];
+    Target source,guide[2],accum[2];
     SizeInt32 poolSize{};
     UINT sw=0,sh=0,iw=0,ih=0,ww=0,wh=0;
     uint32_t flags=1|2|4|8|16,sequence=0;
     int quality=1,readIndex=0;
-    float strength=.65f;
+    float strength=1.f,azimuth=-1.15f,elevation=.65f;
+    int bounceOverride=0;
+    Clock::time_point lastRender{};
     bool reset=true,paused=false,original=false,debug=false,fullscreen=false,dirty=true;
     WINDOWPLACEMENT oldPlacement{sizeof(WINDOWPLACEMENT)};
     DWORD oldStyle=0;
@@ -134,8 +136,8 @@ struct App {
         session.StartCapture();
     }
     void unbind() {
-        ID3D11ShaderResourceView* nulls[2]={nullptr,nullptr};
-        context->PSSetShaderResources(0,2,nulls);context->OMSetRenderTargets(0,nullptr,nullptr);
+        ID3D11ShaderResourceView* nulls[3]={nullptr,nullptr,nullptr};
+        context->PSSetShaderResources(0,3,nulls);context->OMSetRenderTargets(0,nullptr,nullptr);
     }
     void resizeOutput() {
         RECT r{};GetClientRect(hwnd,&r);UINT w=UINT(std::max(0L,r.right-r.left)),h=UINT(std::max(0L,r.bottom-r.top));
@@ -152,11 +154,12 @@ struct App {
         UINT w=std::max(1u,UINT(sw*scale[quality])),h=std::max(1u,UINT(sh*scale[quality]));
         // Bound cost on 4K+ monitors.
         float cap=std::min(1.f,std::min(1920.f/w,1080.f/h));w=std::max(1u,UINT(w*cap));h=std::max(1u,UINT(h*cap));
-        if(w==iw&&h==ih&&filtered.texture)return;
+        if(w==iw&&h==ih&&guide[0].texture)return;
         unbind();iw=w;ih=h;
-        filtered=makeTarget(w,h,DXGI_FORMAT_R16G16B16A16_FLOAT,true);
+        for(auto& t:guide)t=makeTarget(w,h,DXGI_FORMAT_R16G16B16A16_FLOAT,true);
         for(auto& t:accum)t=makeTarget(w,h,DXGI_FORMAT_R16G16B16A16_FLOAT,true);
-        const float zero[4]{};for(auto& t:accum)context->ClearRenderTargetView(t.rtv.get(),zero);
+        const float zero[4]{};for(auto& t:guide)context->ClearRenderTargetView(t.rtv.get(),zero);
+        for(auto& t:accum)context->ClearRenderTargetView(t.rtv.get(),zero);
         readIndex=0;reset=true;dirty=true;
     }
     bool receive() {
@@ -180,38 +183,53 @@ struct App {
         f.Close();resizeInternal();return true;
     }
     void draw(ID3D11RenderTargetView* dst,UINT w,UINT h,ID3D11PixelShader* ps,
-              ID3D11ShaderResourceView* a,ID3D11ShaderResourceView* b,const Params& p) {
+              ID3D11ShaderResourceView* a,ID3D11ShaderResourceView* b,const Params& p,
+              ID3D11ShaderResourceView* c=nullptr) {
         unbind();
         D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};
         context->RSSetViewports(1,&vp);context->OMSetRenderTargets(1,&dst,nullptr);
         context->IASetInputLayout(nullptr);context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         context->VSSetShader(vertex.get(),nullptr,0);context->PSSetShader(ps,nullptr,0);
-        ID3D11ShaderResourceView* views[]={a,b};context->PSSetShaderResources(0,2,views);
+        ID3D11ShaderResourceView* views[]={a,b,c};context->PSSetShaderResources(0,3,views);
         auto samp=sampler.get();context->PSSetSamplers(0,1,&samp);
         context->UpdateSubresource(constants.get(),0,nullptr,&p,0,0);
         auto cb=constants.get();context->PSSetConstantBuffers(0,1,&cb);
         context->Draw(3,0);unbind();
     }
     void render() {
-        resizeOutput();if(!back||!source.texture||!filtered.texture||!dirty)return;
+        resizeOutput();if(!back||!source.texture||!guide[0].texture)return;
+        auto nowRender=Clock::now();
+        if(!dirty&&(!(flags&16)||nowRender-lastRender<std::chrono::milliseconds(33)))return;
+        lastRender=nowRender;
         resizeInternal();
-        const uint32_t rayCounts[]={2,4,6,8},stepCounts[]={5,8,10,12};
-        Params p{{1.f/iw,1.f/ih},{1.f/sw,1.f/sh},sequence++,rayCounts[quality],stepCounts[quality],
-            flags,strength,.82f,{0,0}};
-        if(reset)p.flags&=~16u;
-        draw(filtered.rtv.get(),iw,ih,clean.get(),source.srv.get(),nullptr,p);
+        const uint32_t rayCounts[]={1,1,2,2},stepCounts[]={8,12,16,24};
+        const uint32_t oldRays[]={2,4,6,8},oldSteps[]={5,8,10,12};
+        bool legacy=(flags&128)!=0;
+        uint32_t renderFlags=flags;
+        if(bounceOverride==2||(bounceOverride==0&&quality>=2))renderFlags|=1024;
+        Params p{{1.f/iw,1.f/ih},{1.f/sw,1.f/sh},sequence++,legacy?oldRays[quality]:rayCounts[quality],legacy?oldSteps[quality]:stepCounts[quality],
+            renderFlags,strength,.82f,{azimuth,elevation}};
+        if(reset){
+            p.flags&=~16u;
+            const float black[4]{};
+            for(auto& t:accum)context->ClearRenderTargetView(t.rtv.get(),black);
+        }
         int writeIndex=1-readIndex;
-        draw(accum[writeIndex].rtv.get(),iw,ih,trace.get(),filtered.srv.get(),accum[readIndex].srv.get(),p);
+        // Each new frame is relit independently from zero radiance; history is only a denoiser.
+        draw(guide[writeIndex].rtv.get(),iw,ih,clean.get(),source.srv.get(),nullptr,p);
+        draw(accum[writeIndex].rtv.get(),iw,ih,trace.get(),guide[writeIndex].srv.get(),
+            accum[readIndex].srv.get(),p,guide[readIndex].srv.get());
         readIndex=writeIndex;reset=false;
         if(original)p.flags|=32;else if(debug)p.flags|=64;
-        draw(back.get(),ww,wh,present.get(),debug&&!original?filtered.srv.get():accum[readIndex].srv.get(),source.srv.get(),p);
+        bool showGuide=!original&&(debug||(flags&256));
+        draw(back.get(),ww,wh,present.get(),showGuide?guide[readIndex].srv.get():accum[readIndex].srv.get(),source.srv.get(),p);
         HRESULT hr=swap->Present(1,0);
         if(FAILED(hr))check_hresult(hr);
         dirty=false;frames++;
         auto now=Clock::now();double dt=std::chrono::duration<double>(now-stats).count();
         if(dt>=1){
-            std::wstring title=L"Lumen Universal Lite 0.1 | "+std::to_wstring(iw)+L"x"+std::to_wstring(ih)+
-                L" | "+std::to_wstring(int(frames/dt+.5))+L" processed FPS | F1 compare, F2 depth, 1-4 quality, F11 fullscreen";
+            std::wstring title=L"Lumen Universal Lite 0.2 | "+std::wstring(legacy?L"Legacy":L"Reconstruct")+L" | "+std::to_wstring(iw)+L"x"+std::to_wstring(ih)+
+                L" | "+std::to_wstring(int(frames/dt+.5))+L" processed FPS | F1 original, F8 mode, F9 albedo, F10 black";
             SetWindowTextW(hwnd,title.c_str());frames=0;stats=now;
         }
     }
@@ -237,6 +255,14 @@ struct App {
         else if(k==VK_F5)flags^=4;
         else if(k==VK_F6)flags^=8;
         else if(k==VK_F7)flags^=16;
+        else if(k==VK_F8){flags^=128;flags&=~(256u|512u);original=false;debug=false;}
+        else if(k==VK_F9){flags^=256;original=false;debug=false;}
+        else if(k==VK_F10){flags^=512;flags&=~(128u|256u);original=false;debug=false;}
+        else if(k=='B')bounceOverride=(bounceOverride+1)%3;
+        else if(k==VK_LEFT)azimuth-=.15f;
+        else if(k==VK_RIGHT)azimuth+=.15f;
+        else if(k==VK_UP)elevation=std::min(1.5f,elevation+.1f);
+        else if(k==VK_DOWN)elevation=std::max(-1.5f,elevation-.1f);
         else if(k==VK_F11)full();
         else if(k=='P')paused=!paused;
         else if(k==VK_OEM_PLUS||k==VK_ADD)strength=std::min(1.5f,strength+.1f);
@@ -270,9 +296,9 @@ int wmain(int argc,wchar_t** argv) {
         auto target=monitors[index];auto output=monitors[monitors.size()>1?(index+1)%monitors.size():index];
         App a;
         WNDCLASSW wc{};wc.lpfnWndProc=proc;wc.hInstance=GetModuleHandleW(nullptr);
-        wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.lpszClassName=L"LumenLite01";
+        wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.lpszClassName=L"LumenLite02";
         if(!RegisterClassW(&wc))throw std::runtime_error("Could not register window.");
-        HWND h=CreateWindowW(wc.lpszClassName,L"Lumen Universal Lite 0.1",WS_OVERLAPPEDWINDOW,
+        HWND h=CreateWindowW(wc.lpszClassName,L"Lumen Universal Lite 0.2",WS_OVERLAPPEDWINDOW,
             output.rect.left+40,output.rect.top+40,std::min(1100L,output.rect.right-output.rect.left-40),
             std::min(720L,output.rect.bottom-output.rect.top-40),nullptr,nullptr,wc.hInstance,nullptr);
         if(!h)throw std::runtime_error("Could not create output window.");
