@@ -21,10 +21,10 @@
 #include <cwchar>
 
 using namespace winrt;
-using namespace Windows::Graphics;
-using namespace Windows::Graphics::Capture;
-using namespace Windows::Graphics::DirectX;
-using namespace Windows::Graphics::DirectX::Direct3D11;
+using namespace winrt::Windows::Graphics;
+using namespace winrt::Windows::Graphics::Capture;
+using namespace winrt::Windows::Graphics::DirectX;
+using namespace winrt::Windows::Graphics::DirectX::Direct3D11;
 using Clock=std::chrono::steady_clock;
 
 struct Params {
@@ -122,11 +122,11 @@ struct App {
         check_hresult(device->CreateBuffer(&bd,nullptr,constants.put()));
         if(!GraphicsCaptureSession::IsSupported())throw std::runtime_error("Windows Graphics Capture is unavailable.");
         auto dxgi=device.as<IDXGIDevice>();
-        com_ptr<IInspectable> inspect;
+        com_ptr<::IInspectable> inspect;
         check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dxgi.get(),inspect.put()));
         captureDevice=inspect.as<IDirect3DDevice>();
         auto interop=get_activation_factory<GraphicsCaptureItem,IGraphicsCaptureItemInterop>();
-        check_hresult(interop->CreateForMonitor(monitor,guid_of<GraphicsCaptureItem>(),put_abi(item)));
+        check_hresult(interop->CreateForMonitor(monitor,guid_of<IGraphicsCaptureItem>(),put_abi(item)));
         poolSize=item.Size();
         pool=Direct3D11CaptureFramePool::CreateFreeThreaded(captureDevice,DirectXPixelFormat::B8G8R8A8UIntNormalized,2,poolSize);
         session=pool.CreateCaptureSession(item);
@@ -279,7 +279,8 @@ int wmain(int argc,wchar_t** argv) {
         SetWindowLongPtrW(h,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(&a));
         ShowWindow(h,SW_SHOW);
         // Supported WGC output exclusion (Windows 10 2004+). Never capture our output on purpose.
-        if(!SetWindowDisplayAffinity(h,0x11)){
+        DWORD affinity=0;
+        if(!SetWindowDisplayAffinity(h,0x11)||!GetWindowDisplayAffinity(h,&affinity)||affinity!=0x11){
             DestroyWindow(h);
             throw std::runtime_error("Output capture exclusion unavailable; Windows 10 2004 or newer is required.");
         }
