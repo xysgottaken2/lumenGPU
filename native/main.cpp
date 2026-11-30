@@ -160,7 +160,7 @@ void publishLabInput(HWND h){
  static lab::Controls c;{std::lock_guard<std::mutex> lk(inputMutex);
  c.keys=captured?lab::keys(h):0;c.mouseX+=input.dx;c.mouseY+=input.dy;
  input.dx=input.dy=0;input.keys.clear();input.pointer.clear();input.jump=false;}
- c.tick=GetTickCount64();labInput.write(c);
+ c.viewerPid=GetCurrentProcessId();c.tick=GetTickCount64();labInput.write(c);
 }
 void meshNetwork(){
  Http session{WinHttpOpen(L"LumenGPU/0.5 mesh",WINHTTP_ACCESS_TYPE_NO_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0)};if(!session.h)return;

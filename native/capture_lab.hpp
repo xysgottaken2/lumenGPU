@@ -22,7 +22,7 @@ struct Frame {
  uint32_t pixels[textureSlots][texturePixels]{};
 };
 static_assert(std::is_trivially_copyable_v<Frame> && std::is_standard_layout_v<Frame>);
-struct Controls{uint64_t tick=0;uint32_t keys=0;int64_t mouseX=0,mouseY=0;};
+struct Controls{uint64_t tick=0;uint32_t keys=0,viewerPid=0;int64_t mouseX=0,mouseY=0;};
 enum Key:uint32_t {W=1,A=2,S=4,D=8,Left=16,Right=32,Up=64,Down=128,Pause=256,Texture=512};
 inline bool vec(V v,float lim){return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z)&&std::fabs(v.x)<=lim&&std::fabs(v.y)<=lim&&std::fabs(v.z)<=lim;}
 inline bool validMesh(const Mesh& m){

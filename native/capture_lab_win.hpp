@@ -28,11 +28,11 @@ inline uint32_t keys(HWND h){
  return (down('W')?W:0)|(down('A')?A:0)|(down('S')?S:0)|(down('D')?D:0)|(down(VK_LEFT)?Left:0)|(down(VK_RIGHT)?Right:0)|(down(VK_UP)?Up:0)|(down(VK_DOWN)?Down:0)|(down('P')?Pause:0)|(down('T')?Texture:0);
 }
 struct Remote{
- InputChannel channel;int64_t x=0,y=0;bool fresh=false;
+ InputChannel channel;int64_t x=0,y=0;DWORD viewer=0;bool fresh=false;
  uint32_t poll(DWORD pid,int& dx,int& dy){
   dx=dy=0;if(!channel.view&&!channel.open(false,pid,L"Controls"))return 0;
   Controls c{};if(!channel.read(c)||!c.tick||GetTickCount64()-c.tick>250){fresh=false;return 0;}
-  if(fresh){dx=int(std::clamp(double(c.mouseX)-double(x),-2000.,2000.));dy=int(std::clamp(double(c.mouseY)-double(y),-2000.,2000.));}x=c.mouseX;y=c.mouseY;fresh=true;return c.keys&1023u;
+  if(fresh&&viewer==c.viewerPid){dx=int(std::clamp(double(c.mouseX)-double(x),-2000.,2000.));dy=int(std::clamp(double(c.mouseY)-double(y),-2000.,2000.));}x=c.mouseX;y=c.mouseY;viewer=c.viewerPid;fresh=true;return c.keys&1023u;
  }
 };
 }
