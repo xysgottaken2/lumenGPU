@@ -1,4 +1,4 @@
-# Lumen Vision Hybrid v0.1 (experimental branch)
+# Lumen Vision Hybrid v0.2 (responsiveness preview)
 
 [Vision setup and limitations](vision/README.md) | [Windows builds](../../actions)
 
