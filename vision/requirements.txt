@@ -1,0 +1,8 @@
+# Install CUDA PyTorch separately using Setup-Vision.bat.
+numpy==1.26.4
+opencv-python==4.10.0.84
+mss==10.0.0
+requests==2.32.5
+transformers==4.51.3
+safetensors>=0.5.3,<1
+Pillow>=11.3,<13
