@@ -126,18 +126,21 @@ class Tracer:
         full=col*light*(1-reflection)+specular*reflection
         full=torch.where(hit[:,None],torch.where(surface[:,None],full,emit),self.sky(d).expand(-1,3))
         z=torch.where(hit,(p[:,2]),0.)
-        debug=torch.where(hit[:,None],(col*(.45+.55*n[:,2:3].abs())).clamp(0,1),0.)
+        # Stable per-primitive colors expose actual fitted structure, not material darkness.
+        palette=.25+.65*torch.frac((idx[:,None].float()+1)*idx.new_tensor([.6180339,.4142136,.7320508],dtype=torch.float32))
+        debug=torch.where(hit[:,None],palette*(.55+.45*n[:,2:3].abs()),.12)
+        ids=torch.where(hit,idx.float(),-1.)
         confidence=torch.where(surface,self.confidence[idx],0.)
-        return torch.cat((full,direct,indirect,specular,debug,z[:,None],confidence[:,None]),1)
+        return torch.cat((full,direct,indirect,specular,debug,z[:,None],confidence[:,None],ids[:,None],n),1)
 
     @torch.inference_mode()
     def render(self,w,h,fov=70,spp=1,bounces=2,reflection=0.,sky=1.):
         self.sky_strength=sky
         d=unit(torch.as_tensor(rays(w,h,fov).reshape(-1,3),device=self.device))
         values=[self.batch(chunk,spp,bounces,reflection).cpu().numpy() for chunk in d.split(2048)]
-        a=np.concatenate(values).reshape(h,w,17)
+        a=np.concatenate(values).reshape(h,w,21)
         return dict(full=a[:,:,:3],direct=a[:,:,3:6],gi=a[:,:,6:9],
-                    specular=a[:,:,9:12],debug=a[:,:,12:15],depth=a[:,:,15],confidence=a[:,:,16])
+                    specular=a[:,:,9:12],debug=a[:,:,12:15],depth=a[:,:,15],confidence=a[:,:,16],ids=a[:,:,17].astype(np.int32),normal=a[:,:,18:21])
 
 def tone(x,exposure=1.):
     x=np.maximum(0,x*exposure)
