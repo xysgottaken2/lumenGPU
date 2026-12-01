@@ -2,7 +2,8 @@ import unittest
 import numpy as np
 import torch
 from model import LNR,apply_residual,normalize_depth
-from synth import pair,intersect
+from synth import pair,intersect,scene_for,direct
+from train import training_loss,local,chroma
 
 class LNRTest(unittest.TestCase):
     def test_identity_before_training(self):
@@ -20,6 +21,24 @@ class LNRTest(unittest.TestCase):
         z=pair(12,48,32,2)
         np.testing.assert_array_equal(x,z[0])
         np.testing.assert_array_equal(y,z[1])
+    def test_emissive_scene(self):
+        scene=next(scene_for(i) for i in range(20) if scene_for(i)["mode"]==3)
+        self.assertEqual(len(scene["lamps"]),3)
+        self.assertTrue(all(np.max(e)>0 for e in scene["emission"].values()))
+        center,extent,axes,n,e=scene["lamps"][0]
+        p=(center+n*.15)[None,:]
+        normal=(-n)[None,:]
+        lighting=direct(p,normal,scene,np.random.default_rng(21))
+        self.assertTrue(np.isfinite(lighting).all())
+        self.assertGreater(lighting.max(),0.)
+    def test_spatial_loss(self):
+        src=torch.full((1,3,16,16),.4)
+        target=src.clone()
+        target[:,0,:,:8]+=.2
+        target[:,1,:,8:]+=.2
+        flat=src+(target-src).mean((2,3),keepdim=True)
+        self.assertGreater(training_loss(src,flat,target).item(),.05)
+        self.assertEqual(training_loss(src,target,target).item(),0.)
     def test_depth(self):
         a=normalize_depth(np.linspace(0,10,32))
         self.assertTrue(np.isfinite(a).all())
