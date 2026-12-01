@@ -3,7 +3,7 @@ import numpy as np
 import torch
 from model import LNR,apply_residual,normalize_depth
 from synth import pair,intersect,scene_for,direct
-from train import training_loss,local,chroma
+from train import training_loss,local,chroma,component_loss
 
 class LNRTest(unittest.TestCase):
     def test_identity_before_training(self):
@@ -39,6 +39,18 @@ class LNRTest(unittest.TestCase):
         flat=src+(target-src).mean((2,3),keepdim=True)
         self.assertGreater(training_loss(src,flat,target).item(),.05)
         self.assertEqual(training_loss(src,target,target).item(),0.)
+    def test_component_sum(self):
+        x,y,d,parts=pair(12,48,32,4,components=True)
+        self.assertEqual(parts.shape,(32,48,9))
+        residual=parts.astype(np.float32).reshape(32,48,3,3).sum(2)/4096
+        np.testing.assert_allclose(residual,(y.astype(np.float32)-x.astype(np.float32))/255,atol=.005)
+        model=LNR()
+        a=torch.rand(2,4,32,48)
+        with torch.no_grad():
+            heads=model.components(a)
+            self.assertEqual(tuple(heads.shape),(2,3,3,32,48))
+            torch.testing.assert_close(heads.sum(1),model(a))
+            self.assertEqual(component_loss(heads,heads).item(),0.)
     def test_depth(self):
         a=normalize_depth(np.linspace(0,10,32))
         self.assertTrue(np.isfinite(a).all())
