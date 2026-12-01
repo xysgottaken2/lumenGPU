@@ -1,13 +1,13 @@
-name: LNR 0.2 train and package
+name: LNR 0.3 train and package
 on:
   push:
-    branches: [lumen-neural-rendering-v0.2]
+    branches: [lumen-neural-rendering-v0.3]
     paths: ['lnr/**', '.github/workflows/lnr-train.yml']
   workflow_dispatch:
     inputs:
       pairs:
         description: Synthetic training pairs
-        default: '2048'
+        default: '1536'
         type: string
       epochs:
         description: Training epochs
@@ -29,8 +29,8 @@ jobs:
           python-version: '3.11'
       - name: Install CPU training dependencies
         run: |
-          python -m pip install --no-cache-dir torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install --no-cache-dir numpy==1.26.4 pillow==11.3.0
+          python -m pip install --no-cache-dir torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --no-cache-dir numpy==1.26.4 pillow==11.3.0 transformers==4.51.3 safetensors
       - name: Synthetic renderer and network tests
         run: |
           python -m compileall -q lnr
@@ -42,16 +42,18 @@ jobs:
         run: python lnr/train.py --pairs 8 --val 2 --spp 2 --epochs 1 --width 48 --height 32 --workers 2 --out /tmp/lnr-smoke
       - name: Generate pairs and train
         env:
-          PAIRS: ${{ inputs.pairs || '2048' }}
+          PAIRS: ${{ inputs.pairs || '1536' }}
           EPOCHS: ${{ inputs.epochs || '24' }}
           OMP_NUM_THREADS: '4'
           OPENBLAS_NUM_THREADS: '1'
+          HF_HUB_ETAG_TIMEOUT: '10'
+          HF_HUB_DOWNLOAD_TIMEOUT: '30'
         run: |
           python - <<'PY'
           import os, subprocess, sys
           pairs,epochs=int(os.environ["PAIRS"]),int(os.environ["EPOCHS"])
           assert 64<=pairs<=10000 and 1<=epochs<=50
-          subprocess.check_call([sys.executable,"lnr/train.py","--pairs",str(pairs),"--epochs",str(epochs),"--workers","4","--spp","16","--val","128","--width","160","--height","96","--out","lnr/output"])
+          subprocess.check_call([sys.executable,"lnr/train.py","--pairs",str(pairs),"--epochs",str(epochs),"--workers","4","--spp","32","--neural-depth-pairs","256","--val","128","--width","160","--height","96","--out","lnr/output"])
           PY
       - name: Verify trained checkpoint and package
         run: |
@@ -73,17 +75,23 @@ jobs:
               print("::warning::Model does not outperform the oracle global RGB adjustment.")
           if not report["improves_spatial"]:
               print("::warning::No improvement in spatial lighting residuals.")
-          dst=pathlib.Path("package/lnr-v0.2")
+          if not report["improves_indirect"]:
+              print("::warning::Diffuse indirect head did not improve active-region error.")
+          if not report["improves_specular"]:
+              print("::warning::Specular head did not improve active-region error.")
+          if report["neural_depth"]["error"]:
+              print("::warning::Neural depth preprocessing failed; used proxy depth.")
+          dst=pathlib.Path("package/lnr-v0.3")
           dst.mkdir(parents=True,exist_ok=True)
           for f in ["model.py","runtime.py","Start-LNR.bat","README.md"]:
               shutil.copy(pathlib.Path("lnr")/f,dst/f)
           shutil.copy("vision/window_capture.py",dst/"window_capture.py")
-          for f in ["lnr.pt","metrics.json","validation.png"]:
+          for f in ["lnr.pt","metrics.json","validation.png","components.png"]:
               shutil.copy(root/f,dst/f)
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: LumenNeuralRendering-0.2-Windows-x64
+          name: LumenNeuralRendering-0.3-Windows-x64
           path: package/
           if-no-files-found: error
           retention-days: 30
