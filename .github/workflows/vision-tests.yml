@@ -2,7 +2,7 @@ name: Lumen Vision geometry tests
 on:
   workflow_dispatch:
   push:
-    branches: [lumen-vision-hybrid-v0.1]
+    branches: [lumen-vision-hybrid-v0.2]
 permissions:
   contents: read
 jobs:
