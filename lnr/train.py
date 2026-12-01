@@ -89,6 +89,7 @@ def main():
     p.add_argument("--spp",type=int,default=16);p.add_argument("--epochs",type=int,default=24)
     p.add_argument("--width",type=int,default=160);p.add_argument("--height",type=int,default=96)
     p.add_argument("--workers",type=int,default=4);p.add_argument("--batch",type=int,default=8);p.add_argument("--device",default="cpu")
+    p.add_argument("--budget-minutes",type=float,default=200.)
     p.add_argument("--out",type=Path,default=Path("lnr/output"));p.add_argument("--resume",type=Path)
     args=p.parse_args()
     if min(args.pairs,args.val,args.spp,args.epochs,args.workers,args.batch)<1 or min(args.width,args.height)<16 or args.width%8 or args.height%8:p.error("positive counts, dimensions divisible by 8")
@@ -124,11 +125,14 @@ def main():
             best=metrics["score"]
             torch.save(dict(model={k:v.detach().cpu() for k,v in model.state_dict().items()},version=2),args.out/"lnr.pt")
         scheduler.step()
+        if time.monotonic()-start>=args.budget_minutes*60:
+            print("Training time budget reached; packaging best completed epoch",flush=True)
+            break
     ck=torch.load(args.out/"lnr.pt",map_location="cpu",weights_only=True)
     model.load_state_dict(ck["model"])
     metrics=evaluate(model,va,args.device,args.out/"validation.png")
     report=dict(version=2,pairs=args.pairs,validation_pairs=args.val,spp=args.spp,
-                epochs=args.epochs,width=args.width,height=args.height,
+                epochs=len(history),requested_epochs=args.epochs,width=args.width,height=args.height,
                 parameters=sum(p.numel() for p in model.parameters()),**metrics,beats_baseline=metrics["validation_mae"]<metrics["unmodified_mae"],
                 beats_global_rgb=metrics["validation_mae"]<metrics["oracle_global_rgb_mae"],
                 improves_spatial=metrics["spatial_mae"]<metrics["unmodified_spatial_mae"],
