@@ -1,36 +1,17 @@
-# Lumen Neural Rendering 0.1 (experimental)
+# Lumen Neural Rendering 0.2 — spatial lighting experiment
 
-A small learned relighting network, independent of Lumen Lite, mesh reconstruction, camera tracking and the DXR runtime. Uses the captured RGB image and relative depth from Depth Anything V2 Small. Predicts bounded RGB residuals at low resolution and resizes the residual to the original image. The output approximates path-traced appearance; it is NOT physical path tracing during gameplay. No NVIDIA proprietary model, DLL, weights or SDK are used.
+V0.1 worked in actual Roblox capture but visually behaved mostly like a brightness adjustment. V0.2 changes the training data, neural architecture and objective. It does not introduce screen-space tracing, mesh reconstruction, camera tracking, injection or proprietary NVIDIA code. The live pipeline remains selected-window RGB + Depth Anything V2 Small + learned bounded color residual. It predicts an approximation of path-traced appearance; no rays are traced during gameplay.
 
-## CI training (no user training required)
+## Automatic CI
+Pushes to this branch run LNR 0.2 train and package on an ordinary Ubuntu CPU runner, with four worker processes and up to four Torch threads. Default training: 2,048 synthetic scenes, 128 held-out scenes, 160x96 paired images, 16 reference samples per pixel (32 validation), three secondary bounces and up to 24 epochs. The trainer stops after an epoch if its 200-minute budget is exceeded; the GitHub job has a 240-minute hard limit. A very slow epoch can still cause a timeout. Larger runs can use workflow inputs if dispatch is available, or invoke train.py directly; no paid GPU infrastructure is required or configured. No user training is needed for the artifact. The default budget is intentionally smaller than the earlier 10,000-pair/64-SPP proposal to avoid timing out CPU CI.
 
-The LNR 0.1 train and package workflow runs on changes to lnr/** on this branch. Standard Linux CPU runner; no paid GPU runner requested. It runs synthetic tests, generates 512 randomized analytic 3D scenes at 128x80 plus 64 held-out scenes, renders a conventional direct-lit approximation and actual Monte Carlo 3D path-traced reference (8 samples per pixel, three secondary bounces, 16 samples for validation), trains a compact residual U-Net for 10 epochs, saves the best validation checkpoint and packages it. Training is bounded to a 240-minute job; failure or timeout means there is no successful artifact. No large dataset is uploaded. The workflow can also be dispatched if GitHub exposes it in Actions (new workflows may require presence on the default branch for manual dispatch).
+Training includes randomized rooms/courtyards, red and green diffuse walls, colored emissive wall panels, ceiling area lights, direct lighting with sampled visibility, indirect bounces, ideal specular mixtures, procedural textures, and varied field of view. Reference lighting is produced by an approximate Monte Carlo renderer, not a game engine. The input is synthetic direct illumination with ambient and coarse local lights, not captured Roblox. The model remains vulnerable to domain shift, especially saturated game emissive materials, complex textures, UI and unseen light sources.
 
-The conventional input uses an analytic first-hit direct-light approximation, not an actual Roblox/raster engine. Materials are colored diffuse surfaces and mixtures with ideal specular reflection; shapes are boxes, spheres and floor/walls. No texture-rich real gameplay training yet. Training uses noisy/blurred normalized inverse-depth proxies, not neural depth predictions. This is a significant domain gap. Reference renders are noisy at low sample counts. The model may fail to generalize, particularly to GUI, complex material effects, distant or hidden light sources and unseen lighting styles. No video-temporal training or motion-vector reprojection in this initial version.
+The wider U-Net includes dilated context layers. Training penalizes spatial residual errors, spatial chroma errors, gradients and pixel error, weighting locations with genuine spatial lighting differences. Checkpoint selection uses a composite held-out score. The validation report compares against original RGB and an oracle per-image global RGB offset (which uses the reference image and is not a real-time technique). If the model cannot beat that oracle, the report makes it clear. The artifact is still packaged as an experiment with warnings. Good synthetic scores do not establish visually convincing relighting in games.
 
-The artifact contains:
-- lnr.pt: trained best-validation checkpoint, not a random-weight placeholder
-- validation.png: original / neural prediction / path-traced target, side by side
-- metrics.json: held-out MAE, unmodified baseline MAE, sample counts and training history
-- runtime and launcher
+## Install
+Download LumenNeuralRendering-0.2-Windows-x64 from a successful V0.2 workflow run, not the repository source zip. Extract its lnr-v0.2 folder next to your old vision folder. Keep vision/.venv. Run Start-LNR.bat, then focus Roblox once. Close old Lumen processes. It reuses the compatible V0.1 Python environment, Depth Anything cache and Windows Graphics Capture library. If necessary set LNR_PYTHON to the existing Python executable. F8 toggles comparison while the game is focused; Q or Esc closes preview. Use --window-title "Exact title" for another game. Default strength is 1, adjustable with --strength 0.5. Default neural width 256; try --width 192 for a lighter run. No capture fallback to the entire desktop. No training data or frames are uploaded by the runtime.
 
-A finite checkpoint is packaged even if it fails to beat the held-out baseline, with an explicit CI warning. Inspect the metrics before trusting the model. The workflow is not a GPU/Windows performance test. Training can be resumed using train.py --resume path/to/lnr.pt with an accessible checkpoint, but automatic cross-workflow resume is not implemented.
+Package includes lnr.pt (V0.2 weights, incompatible with V0.1 architecture), validation.png (left original, middle neural, right reference), metrics.json, launcher and runtime. Inspect beats_baseline, beats_global_rgb, improves_spatial and spatial_chroma_mae. Real-time output rate remains a target, not a measured benchmark. Current RGB is displayed if neural depth is missing or stale; this can cause visible transitions. No temporal training yet.
 
-## Windows install with existing Vision environment
-
-1. Download LumenNeuralRendering-0.1-Windows-x64 from a successful LNR workflow run, not the repository source ZIP. Extract its lnr folder beside your old vision folder so vision/.venv stays intact.
-2. Close old Lumen Bridge, DXR and Vision processes. Run lnr/Start-LNR.bat. It uses the existing Python environment with torch 2.6, transformers, OpenCV, numpy, mss and windows-capture 2.0.1. No PyTorch reinstallation or model training. If windows-capture is missing use the existing Vision Update script. LNR_PYTHON can explicitly point to a compatible Python executable. The public Depth Anything V2 Small model may download on first use if the existing Hugging Face cache is missing.
-3. Focus an authorized, unminimized game window titled Roblox once. The external LNR preview opens independently. F8 while the game is focused toggles original/enhanced; Q or Esc in the preview closes it. For other games pass --window-title "Exact title". Capture uses Windows Graphics Capture for the selected window, never a whole-monitor fallback. Keep the game unminimized; the OS may throttle background/occluded games.
-4. Default target is 30 display cycles/s, 256-pixel neural width, 280-pixel depth long side, 4Hz depth updates, strength 0.8. These are scheduling targets, not measured FPS. Try --width 192 --depth-size 196 --depth-hz 2 --hz 20 for a lighter test. Original pixels are displayed when depth is unavailable/stale or scene difference is too large. This does not guarantee smooth relighting; capture and GPU inference may still stall or flicker. There is no overlay replacing the game display.
-
-Still-image mode: Start-LNR.bat --image input.png --output result.png
-Optional strength: --strength 0.5.
-
-No game injection, client changes, protected process access, anti-cheat modifications, game input forwarding or remote image upload. Only capture material you have permission to use. No game data is needed by CI training.
-
-## Verification status
-
-Source preview. Synthetic tests and full CPU training are configured in Actions. Live Windows capture, inference speed on RTX 2060, real game image quality and successful training completion require verification. The package uses the already-installed Python environment, not a standalone EXE.
-
-Depth model: https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf
-Capture library: https://pypi.org/project/windows-capture/2.0.1/
+Verification: synthetic unit tests and an end-to-end small training smoke test are configured in CI before the main training. Full training completion, visual improvements and Windows performance require validation.
