@@ -111,7 +111,7 @@ def fit_scene(rgb,dep,fov=70.,max_objects=48):
     for k in np.unique(key):
         mask=(key==k).astype(np.uint8)
         if mask.sum()<min_area:continue
-        count,labels,stats,_=cv2.connectedComponentsWithStats(mask,8)
+        count,labels,stats,_=cv2.connectedComponentsWithStats(mask,connectivity=8)
         for j in range(1,count):
             area=stats[j,cv2.CC_STAT_AREA]
             if area>=min_area:regions.append((int(area),labels==j))
