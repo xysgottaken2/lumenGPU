@@ -69,7 +69,7 @@ class DepthWorker:
 def load_model(path,device):
     if not path.is_file():raise RuntimeError("Missing trained lnr.pt. Download a successful CI artifact, not only source code.")
     ck=torch.load(path,map_location="cpu",weights_only=True)
-    if ck.get("version")!=3:raise RuntimeError("Incompatible LNR model version")
+    if ck.get("version")!=4:raise RuntimeError("Incompatible LNR model version")
     model=LNR().eval()
     model.load_state_dict(ck["model"],strict=True)
     return model.to(device)
@@ -98,22 +98,24 @@ def main():
     p.add_argument("--strength",type=float,default=1.)
     p.add_argument("--direct",type=float,default=1.)
     p.add_argument("--gi",type=float,default=1.)
-    p.add_argument("--reflections",type=float,default=1.)
+    p.add_argument("--color-bleed",type=float,default=1.,help="Relative gain of learned GI chroma")
+    p.add_argument("--reflections",type=float,default=0.,help="Compatibility flag; V0.4 preserves original reflections")
     p.add_argument("--image",type=Path,help="Test on an explicitly supplied local still image")
     p.add_argument("--output",type=Path,help="Write still-image result only")
     args=p.parse_args()
     if not 0<=args.strength<=1 or not 1<=args.depth_hz<=15 or not 1<=args.hz<=60:p.error("strength 0-1, depth Hz 1-15, output Hz 1-60")
-    gains=(args.direct,args.gi,args.reflections)
-    if not all(0<=g<=2 for g in gains):p.error("component gains must be 0-2")
+    gains=(args.direct,args.gi,args.gi*args.color_bleed)
+    if args.reflections!=0:print("V0.4 does not predict reflections; flag ignored.",flush=True)
+    if not all(0<=g<=2 for g in (args.direct,args.gi,args.color_bleed)):p.error("component gains must be 0-2")
     if args.output and not args.image:p.error("--output requires --image")
     device=("cuda" if torch.cuda.is_available() else "cpu") if args.device=="auto" else args.device
     if device=="cuda" and not torch.cuda.is_available():raise RuntimeError("CUDA not available")
     torch.set_num_threads(2);cv2.setNumThreads(2)
     model=load_model(args.weights,device)
-    print("LNR v0.3 | inference:",device,flush=True)
+    print("LNR v0.4 | inference:",device,flush=True)
     worker=DepthWorker(device,args.depth_size)
     capture=None
-    title="Lumen Neural Rendering 0.3 - F8 comparison / Q exit"
+    title="Lumen Neural Rendering 0.4 - F8 comparison / Q exit"
     try:
         if args.image:
             frame=cv2.imread(str(args.image))
