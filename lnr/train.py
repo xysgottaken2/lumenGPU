@@ -7,7 +7,7 @@ import torch
 from torch.nn import functional as F
 from torch.utils.data import Dataset,DataLoader
 from PIL import Image
-from model import LNR,apply_residual
+from model import LNR,apply_residual,normalize_depth
 from synth import pair
 
 def task(item):
@@ -22,6 +22,43 @@ def generate(count,start,w,h,spp,workers):
             images.append(r)
             if (i+1)%64==0:print("Generated",i+1,"/",count,flush=True)
     return tuple(np.stack(z) for z in zip(*images))
+
+def mix_neural_depth(train,val,count):
+    """Use the same public pretrained depth estimator as runtime on a subset.
+    On download/inference failure keep the original proxy dataset, report why."""
+    info=dict(requested=count,train_used=0,validation_used=0,error=None)
+    if count<=0:return train,val,info
+    try:
+        from transformers import AutoImageProcessor,AutoModelForDepthEstimation
+        model_id="depth-anything/Depth-Anything-V2-Small-hf"
+        processor=AutoImageProcessor.from_pretrained(model_id,trust_remote_code=False)
+        net=AutoModelForDepthEstimation.from_pretrained(model_id,use_safetensors=True,trust_remote_code=False).eval()
+        def predict(data,idx):
+            dep=data[2].copy()
+            h,w=dep.shape[-2:]
+            dims=dict(height=max(56,round(280*h/max(h,w)/14)*14),
+                      width=max(56,round(280*w/max(h,w)/14)*14))
+            for start in range(0,len(idx),4):
+                ids=idx[start:start+4]
+                x=processor(images=[data[0][i] for i in ids],size=dims,
+                    keep_aspect_ratio=False,return_tensors="pt")
+                with torch.inference_mode():
+                    d=net(**x).predicted_depth
+                    d=F.interpolate(d.float().unsqueeze(1),size=(h,w),mode="bilinear",align_corners=False)[:,0].numpy()
+                for i,depth in zip(ids,d):
+                    if not np.isfinite(depth).all() or np.ptp(depth)<1e-6:raise ValueError("invalid neural depth")
+                    dep[i]=np.uint8(np.rint(normalize_depth(depth)*255))
+            return (data[0],data[1],dep,data[3])
+        idx=np.random.default_rng(123).choice(len(train[0]),min(count,len(train[0])),replace=False)
+        new_train=predict(train,idx)
+        new_val=predict(val,np.arange(len(val[0])))
+        info.update(train_used=len(idx),validation_used=len(val[0]))
+        print("Neural depth applied:",info,flush=True)
+        return new_train,new_val,info
+    except Exception as e:
+        info["error"]=str(e)
+        print("WARNING: neural depth unavailable; using proxy depth:",e,flush=True)
+        return train,val,info
 
 class Pairs(Dataset):
     def __init__(self,data,augment=False):self.x,self.y,self.d,self.parts=data;self.augment=augment
@@ -114,6 +151,7 @@ def main():
     p.add_argument("--spp",type=int,default=32);p.add_argument("--epochs",type=int,default=24)
     p.add_argument("--width",type=int,default=160);p.add_argument("--height",type=int,default=96)
     p.add_argument("--workers",type=int,default=4);p.add_argument("--batch",type=int,default=8);p.add_argument("--device",default="cpu")
+    p.add_argument("--neural-depth-pairs",type=int,default=0)
     p.add_argument("--budget-minutes",type=float,default=200.)
     p.add_argument("--out",type=Path,default=Path("lnr/output"));p.add_argument("--resume",type=Path)
     args=p.parse_args()
@@ -124,6 +162,7 @@ def main():
     # Distinct scene seeds; train images never reused in validation.
     train=generate(args.pairs,0,args.width,args.height,args.spp,args.workers)
     val=generate(args.val,900000,args.width,args.height,max(64,args.spp),args.workers)
+    train,val,depth_info=mix_neural_depth(train,val,args.neural_depth_pairs)
     tr=DataLoader(Pairs(train,True),batch_size=args.batch,shuffle=True,num_workers=0)
     va=DataLoader(Pairs(val),batch_size=args.batch,num_workers=0)
     model=LNR().to(args.device)
@@ -157,7 +196,7 @@ def main():
     ck=torch.load(args.out/"lnr.pt",map_location="cpu",weights_only=True)
     model.load_state_dict(ck["model"])
     metrics=evaluate(model,va,args.device,args.out/"validation.png")
-    report=dict(version=3,pairs=args.pairs,validation_pairs=args.val,spp=args.spp,
+    report=dict(version=3,neural_depth=depth_info,pairs=args.pairs,validation_pairs=args.val,spp=args.spp,
                 epochs=len(history),requested_epochs=args.epochs,width=args.width,height=args.height,
                 parameters=sum(p.numel() for p in model.parameters()),**metrics,beats_baseline=metrics["validation_mae"]<metrics["unmodified_mae"],
                 beats_global_rgb=metrics["validation_mae"]<metrics["oracle_global_rgb_mae"],
