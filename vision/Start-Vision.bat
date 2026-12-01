@@ -17,7 +17,7 @@ if not exist "..\LumenGPU.exe" (
  exit /b 1
 )
 echo Close all previous Lumen bridge and renderer instances first.
-echo Keep the source monitor free of Lumen windows. Use a second monitor or --crop.
+echo Focus Roblox once after model initialization. F8 pause, F9 reset.
 echo For offline reconstruction use .venv\Scripts\python.exe vision.py --offline --video recording.mp4 --export scene.ply
 start "Lumen Vision Bridge" /D "%~dp0.." "%~dp0..\LumenBridge.exe" --vision
 timeout /t 2 /nobreak >nul
