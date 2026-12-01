@@ -1,7 +1,7 @@
-name: Vision Proxy 0.1 test and package
+name: Vision Proxy 0.2 test and package
 on:
   push:
-    branches: [lumen-vision-proxy-v0.1]
+    branches: [lumen-vision-proxy-v0.2]
     paths: ['proxy/**', '.github/workflows/proxy-build.yml']
   workflow_dispatch:
 permissions:
@@ -32,15 +32,17 @@ jobs:
       - name: Render analytic demonstration
         run: |
           python proxy/runtime.py --device cpu --demo --mode full --width 96 --spp 8 --output demo.png
+      - name: Reconstruct known synthetic scene
+        run: python proxy/reconstruction_demo.py
       - name: Package existing-environment Windows runtime
         run: |
           mkdir -p package/proxy
           cp proxy/{runtime.py,depth.py,fit.py,trace.py,Start-Proxy.bat,README.md} package/proxy/
           cp vision/window_capture.py package/proxy/
-          cp demo.png package/proxy/
+          cp demo.png reconstruction.png package/proxy/
       - uses: actions/upload-artifact@v4
         with:
-          name: LumenVisionProxy-0.1-Windows-x64
+          name: LumenVisionProxy-0.2-Windows-x64
           path: package/
           if-no-files-found: error
           retention-days: 30
