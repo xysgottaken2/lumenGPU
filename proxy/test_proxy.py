@@ -2,9 +2,9 @@ import unittest
 from types import SimpleNamespace
 import numpy as np
 import torch
-from fit import Primitive,fit_scene,demo_scene,rays
+from fit import Primitive,fit_scene,demo_scene,rays,sky_mask
 from trace import Tracer,tone
-from runtime import compose
+from runtime import compose,denoise,accumulate_static
 
 def box(c,h):
     return Primitive(0,np.array(c,np.float32),np.array(h,np.float32),np.eye(3,dtype=np.float32),
@@ -39,6 +39,41 @@ class ProxyTest(unittest.TestCase):
         a=t.render(32,20,spp=1,bounces=1)
         self.assertGreater((a["depth"]>0).mean(),.65)
         self.assertTrue(np.isfinite(a["full"]).all())
+    def test_textured_slanted_plane(self):
+        h,w=64,112
+        rr=rays(w,h)
+        inv=.26+.055*rr[:,:,0]-.04*rr[:,:,1]
+        dep=(inv-.085)/.45
+        yy,xx=np.indices((h,w))
+        texture=((xx//7+yy//7)%2).astype(np.float32)
+        rgb=np.repeat((.28+.36*texture)[:,:,None],3,axis=2)
+        objs,z,info=fit_scene(rgb,dep,max_objects=24,details=True)
+        self.assertEqual(info["planes"],1)
+        self.assertEqual(len(objs),1)
+        self.assertGreater(info["support"],.90)
+        a=Tracer(objs,"cpu").render(48,28,spp=1,bounces=1)
+        self.assertGreater((a["depth"]>0).mean(),.85)
+    def test_sky_mask(self):
+        rgb=np.full((48,80,3),.55,np.float32)
+        dep=np.full((48,80),.6,np.float32)
+        rgb[:20]=[.35,.65,.9];dep[:20]=.03
+        rgb[30:40,30:50]=[.05,.35,.95]
+        m=sky_mask(rgb,dep)
+        self.assertGreater(m[:20].mean(),.85)
+        self.assertFalse(m[30:40,30:50].any())
+        objs,z,info=fit_scene(rgb,dep,details=True)
+        self.assertGreater(info["sky"],.3)
+        self.assertTrue(objs)
+    def test_filter_no_cross_object_bleeding(self):
+        a={"depth":np.ones((8,12),np.float32),"ids":np.zeros((8,12),np.int32),
+           "normal":np.zeros((8,12,3),np.float32)}
+        a["ids"][:,6:]=1;a["normal"][:,:,2]=-1
+        for k in ("full","direct","gi","specular"):
+            a[k]=np.zeros((8,12,3),np.float32);a[k][:,6:]=1
+        denoise(a)
+        for k in ("full","direct","gi","specular"):
+            self.assertTrue(np.allclose(a[k][:,:6],0))
+            self.assertTrue(np.allclose(a[k][:,6:],1))
     def test_demo_lighting(self):
         t=Tracer(demo_scene(),"cpu")
         a=t.render(32,24,spp=4,bounces=2,reflection=.1)
