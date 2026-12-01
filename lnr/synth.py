@@ -73,7 +73,7 @@ def scene_for(seed):
         center=v(p)+n*v(s)[axis]
         axes=[a for a in range(3) if a!=axis]
         lamps.append((center,v(s)[axes],axes,n,e))
-    mode=int(rng.integers(0,4))
+    mode=int(rng.integers(0,5))
     indoor=mode!=0
     # Randomized Cornell-like rooms, emissive galleries, open courtyards.
     for j in range(int(rng.integers(4,8))):
@@ -90,11 +90,18 @@ def scene_for(seed):
         add("box",[0,4.1,0],[4.2,.12,4.2],neutral())
         lamp([0,3.88,-.8],[rng.uniform(.6,1.4),.06,rng.uniform(.5,1.3)],1,-1,
              v(rng.uniform(.65,1.,3)),rng.uniform(3,9))
-    if mode in (2,3):
+    if mode in (2,3,4):
         color=v(rng.choice([[1,.05,.06],[.06,1,.1],[.08,.25,1],[1,.45,.05]]))
         lamp([-3.93,1.7,-1.3],[.065,1.15,1.4],0,1,color,rng.uniform(3,9))
-        if mode==3:
+        if mode in (3,4):
             lamp([3.93,1.9,-1.8],[.065,1.2,1.3],0,-1,v([.08,.65,1]),rng.uniform(3,7))
+    if mode==4:
+        # Saturated large panels and neutral receivers; random colors and positioning.
+        lamp([0,1.8,-3.98],[2.6,1.55,.055],2,1,
+             v(rng.choice([[1,.025,.03],[.03,1,.06],[.04,.15,1]])),rng.uniform(3,8))
+        add("box",[-1.45,1.1,-.9],[.55,1.1,.55],neutral())
+        add("sphere",[.2,.65,-.5],[.65,.65,.65],neutral(),rng.choice([0.,.65,.95]))
+        add("box",[1.65,.95,-1.2],[.52,.95,.65],neutral())
     if not indoor and rng.random()<.4:
         add("box",[0,1.5,-4.2],[4.2,1.5,.15],col())
     a=rng.uniform(-.44,.44) if indoor else rng.uniform(-1.3,1.3)
@@ -106,7 +113,8 @@ def scene_for(seed):
                 floor=neutral() if indoor else col(),eye=eye,look=look,sun=sun,
                 sky=v(rng.uniform(.35,.95,3))*(.28 if indoor else 1.),
                 power=v(rng.uniform(.9,2.8,3))*(.3 if indoor else 1.),
-                ambient=float(rng.uniform(.12,.50)),exposure=float(rng.uniform(.8,1.4)),
+                ambient=float(rng.uniform(.10,.42)),exposure=float(rng.uniform(.65,1.6)),
+                tone=float(rng.uniform(0,1)),local_strength=float(rng.uniform(.0,.5)),
                 fov=float(rng.uniform(.50,.80)),texture_freq=float(rng.uniform(.6,3)),
                 texture_strength=float(rng.uniform(.1,.35)),
                 textured=[i for i in range(-1,len(objects)) if rng.random()<.55])
@@ -127,7 +135,7 @@ def direct(p,n,scene,rng=None):
         for center,extent,axes,ln,e in lamps:
             delta=center-p;dist2=np.maximum((delta*delta).sum(1),.02);ld=unit(delta)
             a=np.maximum((n*ld).sum(1),0);b=np.maximum((-ld*ln).sum(1),0)
-            result+=.18*e*(a*b*4*np.prod(extent)/(np.pi*dist2))[:,None]
+            result+=scene["local_strength"]*e*(a*b*4*np.prod(extent)/(np.pi*dist2))[:,None]
         return result
     chosen=rng.integers(0,len(lamps),len(p))
     for j,(center,extent,axes,ln,e) in enumerate(lamps):
@@ -161,50 +169,69 @@ def cosine(n,rng):
     t=unit(np.cross(ref,n));v=np.cross(n,t)
     return unit(t*(np.sqrt(a)*np.cos(b))[:,None]+v*(np.sqrt(a)*np.sin(b))[:,None]+n*np.sqrt(1-a)[:,None])
 
-def path(o,d,scene,rng,bounces=3):
-    result=np.zeros_like(d);through=np.ones_like(d);ids=np.arange(len(d))
+def path_components(o,d,scene,rng,bounces=3):
+    """Linear radiance AOVs: primary/background, diffuse indirect, specular paths.
+    Classification is by first scattering event. No duplicate area-light hits."""
+    result=np.zeros((3,len(d),3),np.float32)
+    through=np.ones_like(d);ids=np.arange(len(d));kind=np.zeros(len(d),np.int32)
     last_spec=np.ones(len(d),bool)
     for bounce in range(bounces+1):
         if not len(ids):break
         t,n,c,m,e=intersect(o,d,scene)
         miss=t>=1e5
-        result[ids[miss]]+=through[miss]*sky(d[miss],scene)
+        result[kind[miss],ids[miss]]+=through[miss]*sky(d[miss],scene)
         lit=(e.max(1)>0)&~miss
-        # Diffuse emitter hits are represented by explicit area-light sampling.
         emit=lit&last_spec
-        result[ids[emit]]+=through[emit]*e[emit]
+        result[kind[emit],ids[emit]]+=through[emit]*e[emit]
         keep=~(miss|lit)
-        ids=ids[keep];o=o[keep]+d[keep]*t[keep,None]
+        ids=ids[keep];kind=kind[keep]
+        o=o[keep]+d[keep]*t[keep,None]
         d=d[keep];n=n[keep];c=c[keep];m=m[keep];through=through[keep]
         if not len(ids):break
-        result[ids]+=through*c*(1-m[:,None])*direct(o,n,scene,rng)
+        result[kind,ids]+=through*c*(1-m[:,None])*direct(o,n,scene,rng)
         if bounce==bounces:break
         spec=rng.random(len(ids))<m
         new=cosine(n,rng)
         new[spec]=unit(d[spec]-2*(d[spec]*n[spec]).sum(1)[:,None]*n[spec])
+        if bounce==0:kind=np.where(spec,2,1).astype(np.int32)
         through*=c
         o=o+n*EPS*8;d=new;last_spec=spec
     return result
 
-def display(x,exposure):
-    x=np.maximum(x*exposure,0)
-    return np.clip((x/(1+x))**(1/2.2),0,1)
+def display(x,scene):
+    x=np.maximum(x*scene["exposure"],0)
+    # Same display curve in both renders; some scenes have saturated game-like panels.
+    reinhard=x/(1+x)
+    clipped=np.minimum(x,1.)
+    return np.clip(((1-scene["tone"])*reinhard+scene["tone"]*clipped)**(1/2.2),0,1)
 
-def pair(seed,w=160,h=96,spp=16):
+def pair(seed,w=160,h=96,spp=32,components=False):
     scene=scene_for(seed);o,d=rays(scene,w,h)
     t,n,c,m,e=intersect(o,d,scene)
     hit=t<1e5
-    base=sky(d,scene)
+    primary=sky(d,scene)
+    ambient=np.zeros_like(primary);spec=np.zeros_like(primary)
     p=o[hit]+d[hit]*t[hit,None]
-    base[hit]=c[hit]*(scene["ambient"]+(1-m[hit,None])*direct(p,n[hit],scene))
+    primary[hit]=c[hit]*(1-m[hit,None])*direct(p,n[hit],scene)
+    ambient[hit]=c[hit]*scene["ambient"]
     refl=d[hit]-2*(d[hit]*n[hit]).sum(1)[:,None]*n[hit]
-    base[hit]+=c[hit]*m[hit,None]*sky(refl,scene)
-    lit=e.max(1)>0;base[lit]=e[lit]
+    spec[hit]=c[hit]*m[hit,None]*sky(refl,scene)
+    lit=e.max(1)>0
+    primary[lit]=e[lit];ambient[lit]=0;spec[lit]=0
     rng=np.random.default_rng(seed+10000000)
-    target=np.zeros_like(base)
-    for _ in range(spp):target+=path(o,d,scene,rng)
-    target/=spp
-    rgb=display(base,scene["exposure"]).reshape(h,w,3)
-    target=display(target,scene["exposure"]).reshape(h,w,3)
+    aov=np.zeros((3,len(d),3),np.float32)
+    for _ in range(spp):aov+=path_components(o,d,scene,rng)
+    aov/=spp
+    # Telescope in display space so residual channels exactly sum to reference - input.
+    x=display(primary+ambient+spec,scene)
+    stage1=display(aov[0]+ambient+spec,scene)
+    stage2=display(aov[0]+aov[1]+spec,scene)
+    y=display(aov.sum(0),scene)
     dep=normalize_depth(np.where(hit,1/np.maximum(t,.1),0).reshape(h,w))
-    return np.uint8(np.rint(rgb*255)),np.uint8(np.rint(target*255)),np.uint8(np.rint(dep*255))
+    rgb=np.uint8(np.rint(x.reshape(h,w,3)*255))
+    target=np.uint8(np.rint(y.reshape(h,w,3)*255))
+    depth=np.uint8(np.rint(dep*255))
+    if not components:return rgb,target,depth
+    # Signed component targets, int16 for low-memory storage, scale 4096.
+    delta=np.stack([stage1-x,stage2-stage1,y-stage2],axis=1).reshape(h,w,9)
+    return rgb,target,depth,np.int16(np.rint(delta*4096))
