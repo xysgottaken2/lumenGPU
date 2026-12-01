@@ -1,41 +1,25 @@
-# Lumen Vision Hybrid v0.1 — experimental preview
+# Lumen Vision Hybrid 0.2 — responsiveness preview
 
-Vision reconstructs approximate 3D triangles from visible screen pixels using Depth Anything V2 Small, ORB feature matching, PnP camera estimation and a bounded persistent keyframe cache. It sends meshes, UVs, estimated base-color textures and a camera pose to the existing DXR renderer. It is not screen-space ray marching: previously reconstructed triangles remain in the renderer even when they leave the current view.
+This is an experimental source update for Vision 0.1. Existing DXR shaders and Go bridge protocol are unchanged. V0.2 separates camera tracking/publishing from the neural depth and immutable mesh upload worker. It uses short-baseline Lucas–Kanade optical flow, PnP and ORB relocalization. After 0.8 seconds of tracking failure it resets the local map and requests fresh depth instead of indefinitely waiting for a match to an old keyframe. Generation IDs reject late results from a reset map. Tracking is still approximate and recovery can temporarily show an empty scene.
 
-## Windows quick start
+## Upgrade from 0.1
 
-1. Open the repository Actions tab and select the Windows build for branch `lumen-vision-hybrid-v0.1`. Download the artifact `LumenVisionHybrid-0.1-Windows-x64` after a successful build, extract the entire ZIP. Do not mix binaries with Universal v0.4.
-2. Install Python 3.11 x64 and a compatible NVIDIA driver. Run `vision\Setup-Vision.bat` once. It creates a local virtual environment and installs CUDA PyTorch and the Python dependencies. The first run downloads public Depth Anything V2 Small weights from Hugging Face. No Roblox credentials are needed.
-3. Close any existing LumenBridge and LumenGPU windows. Run `vision\Start-Vision.bat`. It starts the new bridge in explicit Vision mode and the DXR renderer. Keep the renderer and console OUTSIDE the source capture region (a second monitor is recommended). After model initialization, there is a five-second switch-to-game delay.
-4. Start with an authorized, static, well-lit Roblox test scene in first person with a constant FOV. Move slowly. Inspect the reconstructed image and console keyframe/inlier counters. Ctrl+C in the Vision console stops capture; close bridge and renderer manually. Restart all three to clear the map.
+Close all Lumen programs. Download the artifact LumenVisionHybrid-0.2-Windows-x64 from a successful Windows build of this branch and extract it over your existing Lumen folder, retaining vision/.venv. Run vision/Update-Vision.bat once, then Start-Vision.bat. You do not need to reinstall PyTorch or download the model again if its cache is intact. New installations use Setup-Vision.bat.
 
-By default monitor 1 is captured, 640-pixel analysis width, model long side 392, grid width 96, target 12 tracking updates/s, 18 retained keyframes, minimum 0.65 seconds between keyframe predictions, vertical FOV 70 degrees. These are targets, not measured FPS. For a lighter RTX 2060 test, from the vision folder:
+Alternatively, with your existing 0.1 binaries, copy the Python and BAT files from this branch's vision folder over the old vision folder and run Update-Vision.bat. No new renderer binary is necessary for these changes.
 
-```bat
-Start-Vision.bat --model-size 280 --grid 64 --width 480 --hz 8 --keyframes 12
-```
+## Test
 
-In the renderer try 0.5 render scale, 1 SPP, one bounce, frame generation off. The GPU must share resources with the original game and neural inference; no runtime performance is confirmed.
+1. Open a permitted Roblox experience. Start-Vision.bat, wait until the CUDA model initializes, then focus the Roblox game window once. The exact default window title is Roblox. The capture uses the selected HWND through Windows Graphics Capture (not a process hook or full monitor capture). Keep Roblox open and unminimized. Some windows may throttle while occluded/unfocused; this does not bypass capture restrictions.
+2. F8 while the game is focused pauses/resumes reconstruction. F9 clears active geometry and tracking without restarting, until the session allocation limit is reached. The same window can remain the capture source while you inspect Lumen. No automatic desktop fallback.
+3. Start with slow first-person movement and a consistent 70-degree vertical FOV. Read the status console: capture cycles Hz, successful tracking Hz, publisher Hz, inliers, busy flag and upload errors. Render FPS is independent. Publisher rate is the most recently measured rate and can be stale during intentional pauses; it is not game FPS.
+4. If WGC fails, try Start-Vision.bat --foreground-capture, which captures only the foreground game's client rectangle using MSS. This fallback pauses when you switch to Lumen, and cannot guarantee other always-on-top windows do not overlap the game.
 
-For monitor listing: `.venv\Scripts\python.exe vision.py --list`. Use `--monitor 2` or `--crop X Y W H` (relative to selected monitor; do not include output/desktop/private content). Use `--fov 70` to match the actual capture's vertical FOV; cropping changes effective intrinsics. The capture backend is ordinary MSS desktop capture, not a Roblox-specific integration. Some fullscreen modes may produce blank frames. A local recorded video avoids display feedback.
+Defaults: 480px analysis width, 280px neural model long side, 64 grid width, 24Hz tracking target, 8 active keyframes, minimum 0.7s between neural requests. Try --hz 15 --grid 48 --keyframes 5 for lower CPU cost. Renderer settings: 0.5 scale, 1 SPP, 1 bounce, denoising on, frame generation off. No FPS promises.
 
-## Independent geometry inspection
+## Scope and limitations
 
-From the vision folder, after setup:
-
-```bat
-.venv\Scripts\python.exe vision.py --offline --video recording.mp4 --export scene.ply
-.venv\Scripts\python.exe -m pip install open3d==0.19.0
-.venv\Scripts\python.exe View-Mesh.py scene.ply
-```
-
-Only explicitly requested exports are written to disk. The PLY contains colored triangles, not Roblox's actual model assets. You can also add `--export scene.ply` to Start-Vision.bat and inspect the mesh after stopping capture.
-
-## Implementation and limitations
-
-- Relative monocular depth is not metric depth. Initial scale is arbitrary; later keyframes try to align inverse depth to tracked features. No loop closure, bundle adjustment, semantic masks, reliable dynamic-object tracking, true albedo estimation, hidden surface recovery or map streaming yet. The map can drift, retain moving objects, develop seams or lose tracking. The frozen view on tracking loss is deliberate. Return to a known view or restart.
-- Keyframe mesh construction rejects large depth discontinuities; coarse voxel occupancy rejects previously represented triangle centers. The cache is capped at 24 keyframes and 1.4 million vertices. Old meshes are not evicted. Colors come from the visible frame with optional mild illumination normalization, so existing lighting/UI may be baked in. Use `--raw-colors` to disable normalization.
-- This is a local, opt-in vision experiment. No Roblox executable modification, injection, hooks, process memory access, network interception or anti-cheat bypass. No capture frames are sent to a remote service. Public model weights are downloaded during setup/first run; inference is local. Only capture content you have permission to use. Do not treat the preview as an official Roblox integration or proof that all games will work.
-- The existing DXR renderer is used; the new bridge texture upload is available only with `--vision`, uses bounded PNG uploads on loopback and does not start Lumenus. Geometry tests are synthetic. Live model inference, desktop capture, camera tracking quality, Windows binary execution and DXR performance require actual testing.
-
-Model: https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf (Apache-2.0 model card). 
+- New keyframes replace nearby similarly oriented views and retain up to eight active views by default. This is coarse replacement, not full dynamic object tracking or SLAM loop closure. Geometry, colors, HUD and lighting remain estimates.
+- The legacy bridge/native renderer has immutable mesh/texture slots and append-only resource caches. Active mesh removal does not free all old GPU/server resources. A session is limited to 120 uploads or 1.4M uploaded vertices, whichever comes first. On reaching the limit restart all components. F9 resets the active map, not the underlying immutable resource budget.
+- No ONNX migration yet, to retain the existing CUDA PyTorch install. No client injection, memory access, anti-cheat bypass or game input forwarding. Only capture authorized visible content through the OS.
+- Windows capture, tracking recovery, CUDA inference and actual performance have not been runtime-tested. CI tests cover geometry and synthetic optical flow, not actual game rendering. Use the same binary version of the bridge and renderer as one another.
