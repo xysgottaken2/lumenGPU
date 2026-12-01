@@ -1,17 +1,17 @@
-name: LNR 0.1 train and package
+name: LNR 0.2 train and package
 on:
   push:
-    branches: [lumen-neural-rendering-v0.1]
+    branches: [lumen-neural-rendering-v0.2]
     paths: ['lnr/**', '.github/workflows/lnr-train.yml']
   workflow_dispatch:
     inputs:
       pairs:
         description: Synthetic training pairs
-        default: '512'
+        default: '2048'
         type: string
       epochs:
         description: Training epochs
-        default: '10'
+        default: '24'
         type: string
 permissions:
   contents: read
@@ -35,18 +35,23 @@ jobs:
         run: |
           python -m compileall -q lnr
           OMP_NUM_THREADS=2 python -m unittest discover -s lnr -p 'test_*.py' -v
+      - name: End-to-end training smoke test
+        env:
+          OMP_NUM_THREADS: "2"
+          OPENBLAS_NUM_THREADS: "1"
+        run: python lnr/train.py --pairs 8 --val 2 --spp 2 --epochs 1 --width 48 --height 32 --workers 2 --out /tmp/lnr-smoke
       - name: Generate pairs and train
         env:
-          PAIRS: ${{ inputs.pairs || '512' }}
-          EPOCHS: ${{ inputs.epochs || '10' }}
-          OMP_NUM_THREADS: '2'
+          PAIRS: ${{ inputs.pairs || '2048' }}
+          EPOCHS: ${{ inputs.epochs || '24' }}
+          OMP_NUM_THREADS: '4'
           OPENBLAS_NUM_THREADS: '1'
         run: |
           python - <<'PY'
           import os, subprocess, sys
           pairs,epochs=int(os.environ["PAIRS"]),int(os.environ["EPOCHS"])
-          assert 64<=pairs<=4096 and 1<=epochs<=40
-          subprocess.check_call([sys.executable,"lnr/train.py","--pairs",str(pairs),"--epochs",str(epochs),"--workers","2","--spp","8","--out","lnr/output"])
+          assert 64<=pairs<=10000 and 1<=epochs<=50
+          subprocess.check_call([sys.executable,"lnr/train.py","--pairs",str(pairs),"--epochs",str(epochs),"--workers","4","--spp","16","--val","128","--width","160","--height","96","--out","lnr/output"])
           PY
       - name: Verify trained checkpoint and package
         run: |
@@ -64,7 +69,11 @@ jobs:
           assert y.shape==(1,3,80,128) and torch.isfinite(y).all()
           if not report["beats_baseline"]:
               print("::warning::Experimental model did not beat unmodified RGB on held-out synthetic scenes.")
-          dst=pathlib.Path("package/lnr")
+          if not report["beats_global_rgb"]:
+              print("::warning::Model does not outperform the oracle global RGB adjustment.")
+          if not report["improves_spatial"]:
+              print("::warning::No improvement in spatial lighting residuals.")
+          dst=pathlib.Path("package/lnr-v0.2")
           dst.mkdir(parents=True,exist_ok=True)
           for f in ["model.py","runtime.py","Start-LNR.bat","README.md"]:
               shutil.copy(pathlib.Path("lnr")/f,dst/f)
@@ -74,7 +83,7 @@ jobs:
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: LumenNeuralRendering-0.1-Windows-x64
+          name: LumenNeuralRendering-0.2-Windows-x64
           path: package/
           if-no-files-found: error
           retention-days: 30
