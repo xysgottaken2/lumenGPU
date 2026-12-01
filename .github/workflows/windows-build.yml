@@ -43,6 +43,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: LumenUniversal-0.4-Windows-x64
+          name: LumenVisionHybrid-0.1-Windows-x64
           path: dist/
           if-no-files-found: error
