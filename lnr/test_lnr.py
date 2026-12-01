@@ -50,6 +50,9 @@ class LNRTest(unittest.TestCase):
             heads=model.components(a)
             self.assertEqual(tuple(heads.shape),(2,3,3,32,48))
             torch.testing.assert_close(heads.sum(1),model(a))
+            torch.testing.assert_close(heads[:,2].mean(1),torch.zeros_like(heads[:,2,0]),atol=1e-6,rtol=0)
+            torch.testing.assert_close(heads[:,1,0],heads[:,1,1])
+            np.testing.assert_allclose(parts.reshape(32,48,3,3)[:,:,2].mean(-1),0,atol=1)
             self.assertEqual(component_loss(heads,heads).item(),0.)
     def test_depth(self):
         a=normalize_depth(np.linspace(0,10,32))
