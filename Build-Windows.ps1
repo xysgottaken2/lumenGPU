@@ -33,3 +33,6 @@ Copy-Item build\_deps\draco-src\LICENSE -Destination dist\DRACO-LICENSE.txt -For
 $notice = 'build\_deps\draco-src\NOTICE'; if (Test-Path $notice) { Copy-Item $notice -Destination dist\DRACO-NOTICE.txt -Force }
 Copy-Item build\Release\LumenCaptureLab.exe,build\Release\LumenUniversal.exe,build\Release\LumenVulkanLab.exe,Capture-Lab.bat,CAPTURE-LAB.md,UNIVERSAL-0.4.md -Destination dist -Force
 Write-Host 'Native application built in dist. Run Capture-Lab.bat for the standalone capture experiment.'
+
+New-Item -ItemType Directory -Force dist\vision | Out-Null
+Copy-Item vision\*.py,vision\*.bat,vision\requirements.txt,vision\README.md -Destination dist\vision -Force
