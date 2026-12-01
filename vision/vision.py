@@ -189,6 +189,7 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("--window-title",default="Roblox",help="Exact foreground window title")
     p.add_argument("--video",help="Local permitted gameplay recording")
+    p.add_argument("--foreground-capture",action="store_true",help="Explicit fallback: only visible foreground client area")
     p.add_argument("--offline",action="store_true")
     p.add_argument("--export",type=Path)
     p.add_argument("--device",choices=["auto","cuda","cpu"],default="auto")
@@ -214,9 +215,9 @@ def main():
         video=cv2.VideoCapture(args.video)
         if not video.isOpened():raise RuntimeError("Cannot open video")
     else:
-        from window_capture import WindowCapture
-        capture=WindowCapture(args.window_title)
-        print("Focus Roblox. F8 pause/resume; F9 reset. Capture only while selected game is foreground.",flush=True)
+        from window_capture import WindowCapture,GraphicsCapture
+        capture=WindowCapture(args.window_title) if args.foreground_capture else GraphicsCapture(args.window_title)
+        print("Focus the selected game once. F8 pause/resume; F9 reset while game focused.",flush=True)
     gen=0;rev=0;flow=None;ref=None;active=[];K=None;shape=None
     R=IDENTITY.copy();C=np.zeros(3)
     last_key=-1e9;last_good=0.;last_log=0.;last_infer=0.;last_submit=-1e9
@@ -240,7 +241,7 @@ def main():
                 original=capture.read()
                 # Poll edges while unfocused too, but only act in the selected window.
                 toggle=capture.key(0x77);clear=capture.key(0x78)
-                if original is not None:
+                if capture.hotkeys_allowed():
                     if toggle:
                         paused=not paused
                         print("Paused" if paused else "Resumed",flush=True)
@@ -248,7 +249,7 @@ def main():
             if original is None or paused:
                 # Drain a result later, but never acquire desktop pixels or advance a paused scene.
                 if start-last_log>1:
-                    print("Paused" if paused else "Waiting for foreground game window",flush=True);last_log=start
+                    print("Paused" if paused else "Waiting for game capture frames (focus game once; do not minimize)",flush=True);last_log=start
                 was_visible=False
                 time.sleep(.05);continue
             if not was_visible:
