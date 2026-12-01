@@ -1,0 +1,46 @@
+name: Vision Proxy 0.1 test and package
+on:
+  push:
+    branches: [lumen-vision-proxy-v0.1]
+    paths: ['proxy/**', '.github/workflows/proxy-build.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vision-proxy-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      OMP_NUM_THREADS: '2'
+      OPENBLAS_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU test dependencies
+        run: |
+          python -m pip install --no-cache-dir torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --no-cache-dir numpy==1.26.4 opencv-python-headless==4.10.0.84
+      - name: Verify primitive intersections and rendering
+        run: |
+          python -m compileall -q proxy
+          python -m unittest discover -s proxy -p 'test_*.py' -v
+      - name: Render analytic demonstration
+        run: |
+          python proxy/runtime.py --device cpu --demo --mode full --width 96 --spp 8 --output demo.png
+      - name: Package existing-environment Windows runtime
+        run: |
+          mkdir -p package/proxy
+          cp proxy/{runtime.py,depth.py,fit.py,trace.py,Start-Proxy.bat,README.md} package/proxy/
+          cp vision/window_capture.py package/proxy/
+          cp demo.png package/proxy/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LumenVisionProxy-0.1-Windows-x64
+          path: package/
+          if-no-files-found: error
+          retention-days: 30
