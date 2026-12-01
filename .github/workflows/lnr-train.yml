@@ -1,0 +1,80 @@
+name: LNR 0.1 train and package
+on:
+  push:
+    branches: [lumen-neural-rendering-v0.1]
+    paths: ['lnr/**', '.github/workflows/lnr-train.yml']
+  workflow_dispatch:
+    inputs:
+      pairs:
+        description: Synthetic training pairs
+        default: '512'
+        type: string
+      epochs:
+        description: Training epochs
+        default: '10'
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: lnr-training-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU training dependencies
+        run: |
+          python -m pip install --no-cache-dir torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --no-cache-dir numpy==1.26.4 pillow==11.3.0
+      - name: Synthetic renderer and network tests
+        run: |
+          python -m compileall -q lnr
+          OMP_NUM_THREADS=2 python -m unittest discover -s lnr -p 'test_*.py' -v
+      - name: Generate pairs and train
+        env:
+          PAIRS: ${{ inputs.pairs || '512' }}
+          EPOCHS: ${{ inputs.epochs || '10' }}
+          OMP_NUM_THREADS: '2'
+          OPENBLAS_NUM_THREADS: '1'
+        run: |
+          python - <<'PY'
+          import os, subprocess, sys
+          pairs,epochs=int(os.environ["PAIRS"]),int(os.environ["EPOCHS"])
+          assert 64<=pairs<=4096 and 1<=epochs<=40
+          subprocess.check_call([sys.executable,"lnr/train.py","--pairs",str(pairs),"--epochs",str(epochs),"--workers","2","--spp","8","--out","lnr/output"])
+          PY
+      - name: Verify trained checkpoint and package
+        run: |
+          python - <<'PY'
+          import json, pathlib, shutil, sys
+          sys.path.insert(0,"lnr")
+          import torch
+          from model import LNR
+          root=pathlib.Path("lnr/output")
+          report=json.loads((root/"metrics.json").read_text())
+          model=LNR()
+          model.load_state_dict(torch.load(root/"lnr.pt",map_location="cpu",weights_only=True)["model"])
+          with torch.inference_mode():
+              y=model(torch.rand(1,4,80,128))
+          assert y.shape==(1,3,80,128) and torch.isfinite(y).all()
+          if not report["beats_baseline"]:
+              print("::warning::Experimental model did not beat unmodified RGB on held-out synthetic scenes.")
+          dst=pathlib.Path("package/lnr")
+          dst.mkdir(parents=True,exist_ok=True)
+          for f in ["model.py","runtime.py","Start-LNR.bat","README.md"]:
+              shutil.copy(pathlib.Path("lnr")/f,dst/f)
+          shutil.copy("vision/window_capture.py",dst/"window_capture.py")
+          for f in ["lnr.pt","metrics.json","validation.png"]:
+              shutil.copy(root/f,dst/f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LumenNeuralRendering-0.1-Windows-x64
+          path: package/
+          if-no-files-found: error
+          retention-days: 30
