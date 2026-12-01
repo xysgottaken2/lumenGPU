@@ -1,30 +1,25 @@
-# Lumen Vision Proxy 0.1 — experimental analytic primitive rendering
+# Lumen Vision Proxy 0.2 — reconstruction-first preview
 
-No LNR model training. No generated triangle meshes, game injection, client memory access, camera pose tracking, persistent scene reconstruction, or game input forwarding. Uses the OS-selected game window, the existing public Depth Anything V2 Small model, and a camera-relative proxy rebuilt from each accepted snapshot. The actual renderer uses PyTorch CUDA batched analytic ray/solid intersections, not native DXR; the old LumenGPU bridge is not required. It shoots a primary ray through each pixel of the selected internal render resolution, samples rectangular emissive faces with shadow visibility, then traces diffuse secondary rays for GI. Optional approximate glossy reflections are calculated from the proxy solids, with user-controlled uniform roughness and reflection strength. This is a small experimental Monte Carlo renderer, not a production physically complete renderer.
+V0.1 fragmented surfaces into floating cuboids. V0.2 replaces color/depth/normal quantization and grid fallback boxes with perspective-correct inverse-depth RANSAC plane fitting. Large surfaces are fitted first, independently of texture. Finite oriented slabs, compact residual cuboids and conservatively fitted spheres are the only geometry. No triangle meshes, cylinders, neural instance segmentation or persistent world reconstruction yet. Compact residual components are not guaranteed to be individual objects; shape fitting is approximate.
+
+Depth is locally smoothed with RGB-aware weights. Far blue/cloud-like regions connected to the top of the image are conservatively excluded, not a learned sky segmentation system. Small, uncertain patches are discarded rather than filled with arbitrary blocks. Bright compact patches within fitted planes are potential area lights, not confirmed game light sources. This can miss lights, especially full-wall emissive surfaces; --no-emitters disables this heuristic, --no-sky-mask disables sky exclusion.
+
+The renderer remains actual analytic Monte Carlo light transport using Torch CUDA, not native DXR. An edge-aware radiance filter uses primitive IDs, depth and normals; optional static-view sample reuse requires similar source images and matching geometry. No temporal reprojection or camera pose tracking. Hybrid/additive rendering rejects poor depth matches and falls back to the original frame when matched coverage is below 12%. Hybrid still uses a heuristic albedo estimate; additive combines indirect illumination plus a reduced amount of direct proxy lighting. This is not a physical replacement for Roblox lighting. Original shadows may remain. Full mode can still show incomplete proxy geometry; gray background indicates missing data in debug. No injected code or internal game data.
 
 ## Install
+Download LumenVisionProxy-0.2-Windows-x64 from a successful V0.2 Actions run. Extract the proxy folder alongside your existing vision folder (retain vision/.venv). Replace the old proxy folder or keep a backup. Close prior Lumen programs, run Start-Proxy.bat, focus the game once. No manual AI training, additional model or reinstall if your V0.1 environment works.
 
-Download LumenVisionProxy-0.1-Windows-x64 from a successful Proxy CI run, extract the proxy folder beside the existing vision folder, retain vision/.venv. Close the old Lumen programs. Double-click Start-Proxy.bat, focus Roblox once, keep the captured window unminimized. No LNR weights, no training, no bridge/server, no reinstall if the old environment works. Set PROXY_PYTHON to a compatible existing Python executable if the launcher cannot find it. The previously downloaded Depth Anything model is reused if its cache is available.
+Controls: 1 full, 2 hybrid, 3 additive, 4 color-coded geometry debug, F8 original comparison while game focused, C comparison in preview, Q/Esc exit. Different debug colors represent different fitted solids, not real material colors. Console shows number of solids/large planes, emitter candidates, depth-matched coverage and proxy latency. Display cycles/s is not actual path-traced FPS.
 
-## Modes
-- 1 Full: display the ray-traced approximate solids, without original textures.
-- 2 Hybrid: approximate removal of low-frequency original shading, then apply path-traced direct/indirect lighting to estimated albedo. This is a simple luminance heuristic, not a learned intrinsic-image decomposition; baked shadows may remain.
-- 3 Additive (default): keep the original pixels and add confidence-weighted diffuse GI. No replacement of original shadows.
-- 4 Debug: show the fitted primitive surfaces.
-- F8 while game focused or C in preview toggles original. Q/Esc in preview exits.
-
-## Useful commands (run in the proxy folder)
-    Start-Proxy.bat --demo --mode full --spp 32 --width 192 --output demo.png
-    Start-Proxy.bat --mode full
-    Start-Proxy.bat --mode hybrid --reflections 0.15 --roughness 0.4
-    Start-Proxy.bat --mode additive --strength 1.5 --exposure 2
-    Start-Proxy.bat --width 64 --objects 24 --spp 1 --bounces 1
+    Start-Proxy.bat --mode debug
+    Start-Proxy.bat --mode hybrid
+    Start-Proxy.bat --mode full --spp 4
+    Start-Proxy.bat --mode additive --reflections 0.15
+    Start-Proxy.bat --width 64 --fit-width 96 --objects 16 --spp 1 --bounces 1
+    Start-Proxy.bat --mode debug --no-sky-mask
     Start-Proxy.bat --image screenshot.png --mode debug --output proxy.png
-    Start-Proxy.bat --window-title "Exact game title"
 
-Default 128 internal pixels wide, 1 SPP, 2 diffuse bounces, 40 solids max, 4Hz neural depth target, 3Hz proxy generation target, 30Hz display target. None of these rates have been benchmarked on RTX 2060. Asynchronous depth and proxy rendering are independent of display, which falls back to original if the fitted proxy is stale or does not match. Confidence masks reduce color changes in depth-mismatched areas. Low-SPP lighting can be noisy; no temporal accumulation or denoiser yet. Glossy reflections are optional in full/hybrid only; additive preserves the original reflection. Disable heuristic emitter detection with --no-emitters.
+Reflections affect full/hybrid only; additive preserves the captured reflection. Defaults: 128 internal pixels wide, 144 fitting width, maximum 24 primitives, 2 SPP, 2 bounces, 4Hz depth target, 3Hz proxy target, 30Hz display target. Denoiser and static accumulation on by default; --no-denoise and --no-accumulate disable them. No CUDA performance measurements yet.
 
-## Limitations
-Oriented cuboids, thin finite plane slabs and spheres are the only primitive types in 0.1; no cylinders yet. Planes/boxes fitted from depth regions may be fragmented, approximate or overlapping. Sphere detection is conservative and may rarely activate. No absolute metric scale; FOV defaults to 70 vertical degrees and can be overridden. Off-screen geometry is unknown. Light/material/emissive classification is heuristic from visible RGB; bright non-emissive objects can be misclassified and invisible lights cannot be recovered. Reflection roughness is a global control, not real game material extraction. Additive mode does not remove shadows; hybrid cannot reliably recover albedo. Preview is external, not a game overlay. Actual game rendering and GPU speed require testing.
-
-CI runs CPU synthetic tests and renders a small offline analytic demo; it does not validate Windows capture, actual neural-depth fitting, or CUDA performance. Package is Python scripts using the existing Vision environment, not a standalone executable.
+## CI verification
+CPU tests include analytic intersections, a textured slanted-plane fit, sky exclusion and filter boundary isolation. demo.png is a predefined scene path traced by the renderer. reconstruction.png shows input / exact synthetic relative-depth proxy / color-coded reconstructed solids. This diagnostic uses synthetic exact depth, not actual neural depth on game footage. CI does not test Windows capture or live Roblox reconstruction. The source is experimental and quality remains unverified in real games.
