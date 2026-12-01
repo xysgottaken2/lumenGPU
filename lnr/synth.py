@@ -73,16 +73,16 @@ def scene_for(seed):
         center=v(p)+n*v(s)[axis]
         axes=[a for a in range(3) if a!=axis]
         lamps.append((center,v(s)[axes],axes,n,e))
-    mode=int(rng.integers(0,5))
+    mode=int(rng.choice([0,1,2,3,4],p=[.15,.15,.15,.15,.40]))
     indoor=mode!=0
     # Randomized Cornell-like rooms, emissive galleries, open courtyards.
-    for j in range(int(rng.integers(4,8))):
+    for j in range(int(rng.integers(2,5) if mode==4 else rng.integers(4,8))):
         x,z=rng.uniform([-2.8,-2.8],[2.8,2.8])
         s=v(rng.uniform(.35,1.05,3))
         kind="sphere" if rng.random()<.35 else "box"
         if kind=="sphere":s[:]=s[0]
         add(kind,[x,s[1],z],s,neutral() if rng.random()<.55 else col(),
-            rng.choice([0,0,0,.25,.65,.95]))
+            rng.choice([0,0,0,0,.15]))
     if indoor:
         add("box",[0,2,-4.2],[4.2,2,.15],neutral() if mode==2 else col())
         add("box",[-4.2,2,0],[.15,2,4.2],v([.8,.08,.08]) if mode==1 else col())
@@ -94,13 +94,13 @@ def scene_for(seed):
         color=v(rng.choice([[1,.05,.06],[.06,1,.1],[.08,.25,1],[1,.45,.05]]))
         lamp([-3.93,1.7,-1.3],[.065,1.15,1.4],0,1,color,rng.uniform(3,9))
         if mode in (3,4):
-            lamp([3.93,1.9,-1.8],[.065,1.2,1.3],0,-1,v([.08,.65,1]),rng.uniform(3,7))
+            lamp([3.93,1.9,-1.8],[.065,1.2,1.3],0,-1,v(rng.choice([[.08,.65,1],[1,.05,.06],[.06,1,.1],[1,.45,.05]])),rng.uniform(3,7))
     if mode==4:
         # Saturated large panels and neutral receivers; random colors and positioning.
         lamp([0,1.8,-3.98],[2.6,1.55,.055],2,1,
              v(rng.choice([[1,.025,.03],[.03,1,.06],[.04,.15,1]])),rng.uniform(3,8))
         add("box",[-1.45,1.1,-.9],[.55,1.1,.55],neutral())
-        add("sphere",[.2,.65,-.5],[.65,.65,.65],neutral(),rng.choice([0.,.65,.95]))
+        add("sphere",[.2,.65,-.5],[.65,.65,.65],neutral(),0.)
         add("box",[1.65,.95,-1.2],[.52,.95,.65],neutral())
     if not indoor and rng.random()<.4:
         add("box",[0,1.5,-4.2],[4.2,1.5,.15],col())
@@ -226,7 +226,7 @@ def pair(seed,w=160,h=96,spp=32,components=False):
     x=display(primary+ambient+spec,scene)
     stage1=display(aov[0]+ambient+spec,scene)
     stage2=display(aov[0]+aov[1]+spec,scene)
-    y=display(aov.sum(0),scene)
+    y=stage2  # keep source approximate specular; no reflection correction objective
     forward=unit(scene["look"]-scene["eye"])
     camera_z=t*(d@forward)
     dep=normalize_depth(np.where(hit,1/np.maximum(camera_z,.1),0).reshape(h,w))
@@ -235,5 +235,7 @@ def pair(seed,w=160,h=96,spp=32,components=False):
     depth=np.uint8(np.rint(dep*255))
     if not components:return rgb,target,depth
     # Signed component targets, int16 for low-memory storage, scale 4096.
-    delta=np.stack([stage1-x,stage2-stage1,y-stage2],axis=1).reshape(h,w,9)
+    gi=stage2-stage1
+    luminance=np.broadcast_to(gi.mean(1,keepdims=True),gi.shape)
+    delta=np.stack([stage1-x,luminance,gi-luminance],axis=1).reshape(h,w,9)
     return rgb,target,depth,np.int16(np.rint(delta*4096))
