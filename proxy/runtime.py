@@ -1,4 +1,4 @@
-"""Lumen Vision Proxy 0.1: captured RGB + depth -> solids -> GPU path tracing."""
+"""Lumen Vision Proxy 0.2: captured RGB + depth -> solids -> GPU path tracing."""
 import argparse
 import time
 import threading
@@ -18,12 +18,33 @@ def resize(x,w,h,method=cv2.INTER_LINEAR):
 def image_rgb(bgr):
     return cv2.cvtColor(bgr,cv2.COLOR_BGR2RGB).astype(np.float32)/255.
 
+def denoise(a,passes=2):
+    # A-trous-like cross bilateral filter in linear radiance. Reject samples
+    # across different primitives, depths or normal directions.
+    z=a["depth"];ids=a["ids"];n=a["normal"]
+    h,w=z.shape
+    for k in ("full","direct","gi","specular"):
+        x=a[k].copy()
+        for step in (1,2)[:passes]:
+            pad=np.pad(x,((step,step),(step,step),(0,0)),mode="edge")
+            zp=np.pad(z,step,mode="edge");ip=np.pad(ids,step,mode="edge")
+            npad=np.pad(n,((step,step),(step,step),(0,0)),mode="edge")
+            sumx=x.copy();sumw=np.ones((h,w),np.float32)
+            for dy,dx in ((0,1),(0,-1),(1,0),(-1,0),(1,1),(1,-1),(-1,1),(-1,-1)):
+                ys=slice(step+dy*step,step+dy*step+h);xs=slice(step+dx*step,step+dx*step+w)
+                wt=(ip[ys,xs]==ids)*np.exp(-np.abs(zp[ys,xs]-z)/np.maximum(.05,.08*z))
+                wt=wt*np.clip((npad[ys,xs]*n).sum(2),0,1)**8
+                sumx+=pad[ys,xs]*wt[:,:,None];sumw+=wt
+            x=sumx/sumw[:,:,None]
+        a[k]=x
+    return a
+
 def make_result(frame,dep,args,device):
     rgb=image_rgb(frame)
     w=args.fit_width;h=max(24,round(frame.shape[0]*w/frame.shape[1]))
     small=resize(rgb,w,h,cv2.INTER_AREA)
     small_dep=resize(dep,w,h)
-    objects,z=fit_scene(small,small_dep,args.fov,args.objects)
+    objects,z,info=fit_scene(small,small_dep,args.fov,args.objects,details=True,detect_sky=not args.no_sky_mask)
     if not objects:return None
     if args.no_emitters:
         for obj in objects:obj.emission[:]=0
@@ -32,9 +53,12 @@ def make_result(frame,dep,args,device):
     rw=args.width;rh=max(16,round(frame.shape[0]*rw/frame.shape[1]))
     t=Tracer(objects,device)
     a=t.render(rw,rh,args.fov,args.spp,args.bounces,args.reflections,args.sky)
+    if not args.no_denoise:denoise(a)
     target_z=resize(z,rw,rh)
     err=np.abs(a["depth"]-target_z)/np.maximum(target_z,.1)
-    match=np.clip(1-err/.30,0,1)*a["confidence"]
+    match=np.clip(1-err/.22,0,1)*a["confidence"]
+    match*=1-resize(info["sky_mask"].astype(np.float32),rw,rh,cv2.INTER_NEAREST)
+    a["coverage"]=float((match>.2).mean());a["fit_support"]=info["support"];a["planes"]=info["planes"]
     a["mask"]=match.astype(np.float32)
     a["source"]=frame
     a["count"]=len(objects)
@@ -45,12 +69,16 @@ def compose(frame,a,mode,args):
     h,w=frame.shape[:2]
     if mode in ("full","debug"):
         rgb=tone(a["full"],args.exposure) if mode=="full" else a["debug"]**(1/2.2)
+        if mode=="debug":
+            return np.uint8(np.clip(resize(rgb,w,h,cv2.INTER_NEAREST)[:,:,::-1]*255,0,255))
         return np.uint8(np.clip(resize(rgb,w,h)[:,:,::-1]*255,0,255))
     src=image_rgb(frame)
     base=src**2.2
     direct=np.maximum(a["direct"],0)
     gi=np.maximum(a["gi"],0)
     confidence=resize(a["mask"],w,h)
+    # Do not apply unstable lighting when reconstruction coverage is very low.
+    if a.get("coverage",1.)<.12:return frame.copy()
     # The proxy map was reconstructed for a particular captured frame.
     # Limit corrections on changed pixels, especially when camera/player moves.
     old=image_rgb(a["source"])
@@ -61,7 +89,7 @@ def compose(frame,a,mode,args):
     if mode=="additive":
         # Keep original direct lighting; add estimated diffuse transport.
         # Bounded gain prevents extreme blowouts; original shadows remain.
-        indirect=resize(gi,w,h)
+        indirect=resize(gi+.45*direct,w,h)
         out=np.clip(base+base*indirect*args.exposure,0,1)
         rgb=out**(1/2.2)
     else:
@@ -122,10 +150,10 @@ def main():
     p.add_argument("--device",choices=["auto","cuda","cpu"],default="auto")
     p.add_argument("--mode",choices=MODES,default="additive")
     p.add_argument("--width",type=int,default=128,choices=[64,96,128,160,192,256])
-    p.add_argument("--fit-width",type=int,default=112,choices=[64,80,96,112,144,160])
+    p.add_argument("--fit-width",type=int,default=144,choices=[64,80,96,112,144,160])
     p.add_argument("--depth-size",type=int,default=280,choices=[196,280,392])
-    p.add_argument("--objects",type=int,default=40)
-    p.add_argument("--spp",type=int,default=1)
+    p.add_argument("--objects",type=int,default=24)
+    p.add_argument("--spp",type=int,default=2)
     p.add_argument("--bounces",type=int,default=2)
     p.add_argument("--fov",type=float,default=70.)
     p.add_argument("--depth-hz",type=float,default=4.)
@@ -136,6 +164,8 @@ def main():
     p.add_argument("--strength",type=float,default=1.)
     p.add_argument("--reflections",type=float,default=0.)
     p.add_argument("--roughness",type=float,default=.65)
+    p.add_argument("--no-sky-mask",action="store_true")
+    p.add_argument("--no-denoise",action="store_true")
     p.add_argument("--no-emitters",action="store_true")
     p.add_argument("--image",type=Path)
     p.add_argument("--output",type=Path)
@@ -150,11 +180,12 @@ def main():
     device=("cuda" if torch.cuda.is_available() else "cpu") if args.device=="auto" else args.device
     if device=="cuda" and not torch.cuda.is_available():raise RuntimeError("CUDA unavailable")
     torch.set_num_threads(2);cv2.setNumThreads(2)
-    title="Lumen Vision Proxy 0.1 | 1 Full 2 Hybrid 3 Additive 4 Debug"
-    print("Vision Proxy 0.1 | analytic primitive tracing on",device,flush=True)
+    title="Lumen Vision Proxy 0.2 | 1 Full 2 Hybrid 3 Additive 4 Debug"
+    print("Vision Proxy 0.2 | analytic primitive tracing on",device,flush=True)
     if args.demo:
         t=Tracer(demo_scene(),device)
         a=t.render(args.width,max(16,round(args.width*9/16)),args.fov,args.spp,args.bounces,args.reflections,args.sky)
+        if not args.no_denoise:denoise(a)
         rgb=(a["debug"]**(1/2.2) if args.mode=="debug" else tone(a["full"],args.exposure))
         bgr=np.uint8(np.clip(rgb[:,:,::-1]*255,0,255))
         display(title,resize(bgr,960,540),args.output);return
@@ -216,7 +247,7 @@ def main():
             if k==ord("c"):enabled=not enabled
             if cv2.getWindowProperty(title,cv2.WND_PROP_VISIBLE)<1:break
             if start-stamp>=1:
-                detail=f"{a['count']} solids | {a['emitters']} emitter candidates | {a['seconds']*1000:.0f} ms proxy" if a else "no proxy yet"
+                detail=f"{a['count']} solids ({a['planes']} planes) | {a['emitters']} emitters | {a['coverage']*100:.0f}% matched | {a['seconds']*1000:.0f} ms proxy" if a else "no proxy yet"
                 print(f"{status} | {n/(start-stamp):.1f} display cycles/s | {detail} | {renderer.error or worker.error or 'OK'}",flush=True)
                 n=0;stamp=start
             time.sleep(max(0,1/args.hz-(time.monotonic()-start)))
