@@ -36,7 +36,7 @@ class LNR(nn.Module):
         self.d=block(144+96,80)
         self.e=block(80+56,48)
         self.f=block(48+32,32)
-        self.heads=nn.ModuleList([nn.Sequential(block(32,24),nn.Conv2d(24,3,3,padding=1)) for _ in range(3)])
+        self.heads=nn.ModuleList([nn.Sequential(block(32,32),nn.Conv2d(32,c,3,padding=1)) for c in (3,1,3)])
         for head in self.heads:
             nn.init.zeros_(head[-1].weight)
             nn.init.zeros_(head[-1].bias)
@@ -51,8 +51,12 @@ class LNR(nn.Module):
         d=self.d(up(m,c))
         e=self.e(up(d,b))
         f=self.f(up(e,a))
-        # Signed display-space corrections: direct, diffuse indirect, specular.
-        return torch.stack([torch.tanh(head(f)) for head in self.heads],dim=1)
+        # Direct correction, diffuse achromatic correction, diffuse chromatic correction.
+        direct=torch.tanh(self.heads[0](f))
+        lum=torch.tanh(self.heads[1](f)).expand(-1,3,-1,-1)
+        color=.5*torch.tanh(self.heads[2](f))
+        color=color-color.mean(1,keepdim=True)
+        return torch.stack((direct,lum,color),dim=1)
 
     def forward(self,x):
         return self.components(x).sum(1)
