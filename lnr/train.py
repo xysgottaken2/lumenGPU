@@ -1,5 +1,5 @@
 """Generate synthetic scenes, train on CPU or CUDA, and save best held-out model."""
-import argparse,json,time
+import argparse,json,time,multiprocessing
 from pathlib import Path
 from concurrent.futures import ProcessPoolExecutor
 import numpy as np
@@ -17,7 +17,7 @@ def task(item):
 def generate(count,start,w,h,spp,workers):
     jobs=[(start+i,w,h,spp) for i in range(count)]
     images=[]
-    with ProcessPoolExecutor(max_workers=workers) as ex:
+    with ProcessPoolExecutor(max_workers=workers,mp_context=multiprocessing.get_context('spawn')) as ex:
         for i,r in enumerate(ex.map(task,jobs,chunksize=2)):
             images.append(r)
             if (i+1)%64==0:print("Generated",i+1,"/",count,flush=True)
