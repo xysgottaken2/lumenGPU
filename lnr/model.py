@@ -10,14 +10,14 @@ def block(a,b):
 class LNR(nn.Module):
     def __init__(self):
         super().__init__()
-        self.a=block(4,24)
-        self.b=block(24,40)
-        self.c=block(40,64)
-        self.mid=block(64,80)
-        self.d=block(80+64,48)
-        self.e=block(48+40,32)
-        self.f=block(32+24,24)
-        self.out=nn.Conv2d(24,3,3,padding=1)
+        self.a=block(4,32)
+        self.b=block(32,56)
+        self.c=block(56,96)
+        self.mid=nn.Sequential(block(96,144),nn.Conv2d(144,144,3,padding=2,dilation=2),nn.SiLU(),nn.Conv2d(144,144,3,padding=4,dilation=4),nn.SiLU())
+        self.d=block(144+96,80)
+        self.e=block(80+56,48)
+        self.f=block(48+32,32)
+        self.out=nn.Conv2d(32,3,3,padding=1)
         nn.init.zeros_(self.out.weight)
         nn.init.zeros_(self.out.bias)
 
@@ -32,7 +32,7 @@ class LNR(nn.Module):
         e=self.e(up(d,b))
         f=self.f(up(e,a))
         # Predict bounded color residual instead of replacing original pixels.
-        return .5*torch.tanh(self.out(f))
+        return .75*torch.tanh(self.out(f))
 
 def apply_residual(rgb,delta,strength=1.):
     delta=F.interpolate(delta,size=rgb.shape[-2:],mode="bilinear",align_corners=False)
