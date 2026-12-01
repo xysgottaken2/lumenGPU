@@ -1,17 +1,17 @@
-name: LNR 0.3 train and package
+name: LNR 0.4 train and package
 on:
   push:
-    branches: [lumen-neural-rendering-v0.3]
+    branches: [lumen-neural-rendering-v0.4]
     paths: ['lnr/**', '.github/workflows/lnr-train.yml']
   workflow_dispatch:
     inputs:
       pairs:
-        description: Synthetic training pairs
-        default: '1536'
+        description: Synthetic training pairs per stage
+        default: '1024'
         type: string
       epochs:
-        description: Training epochs
-        default: '24'
+        description: Training epochs per stage
+        default: '16'
         type: string
 permissions:
   contents: read
@@ -40,10 +40,10 @@ jobs:
           OMP_NUM_THREADS: "2"
           OPENBLAS_NUM_THREADS: "1"
         run: python lnr/train.py --pairs 8 --val 2 --spp 2 --epochs 1 --width 48 --height 32 --workers 2 --out /tmp/lnr-smoke
-      - name: Generate pairs and train
+      - name: Stage 1 — learn GI and direct lighting
         env:
-          PAIRS: ${{ inputs.pairs || '1536' }}
-          EPOCHS: ${{ inputs.epochs || '24' }}
+          PAIRS: ${{ inputs.pairs || '1024' }}
+          EPOCHS: ${{ inputs.epochs || '16' }}
           OMP_NUM_THREADS: '4'
           OPENBLAS_NUM_THREADS: '1'
           HF_HUB_ETAG_TIMEOUT: '10'
@@ -52,8 +52,30 @@ jobs:
           python - <<'PY'
           import os, subprocess, sys
           pairs,epochs=int(os.environ["PAIRS"]),int(os.environ["EPOCHS"])
-          assert 64<=pairs<=10000 and 1<=epochs<=50
-          subprocess.check_call([sys.executable,"lnr/train.py","--pairs",str(pairs),"--epochs",str(epochs),"--workers","4","--spp","32","--neural-depth-pairs","256","--val","128","--width","160","--height","96","--out","lnr/output"])
+          assert 64<=pairs<=2048 and 1<=epochs<=24
+          subprocess.check_call([sys.executable,"lnr/train.py","--pairs",str(pairs),"--epochs",str(epochs),"--workers","4","--spp","32","--neural-depth-pairs","512","--val","128","--width","160","--height","96","--budget-minutes","100","--out","lnr/stage1"])
+          PY
+      - name: Save stage 1 checkpoint
+        uses: actions/upload-artifact@v4
+        with:
+          name: LNR-0.4-stage1-checkpoint
+          path: lnr/stage1/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Stage 2 — refine on fresh synthetic scenes
+        env:
+          PAIRS: ${{ inputs.pairs || '1024' }}
+          EPOCHS: ${{ inputs.epochs || '16' }}
+          OMP_NUM_THREADS: '4'
+          OPENBLAS_NUM_THREADS: '1'
+          HF_HUB_ETAG_TIMEOUT: '10'
+          HF_HUB_DOWNLOAD_TIMEOUT: '30'
+        run: |
+          python - <<'PY'
+          import os, subprocess, sys
+          pairs,epochs=int(os.environ["PAIRS"]),int(os.environ["EPOCHS"])
+          assert 64<=pairs<=2048 and 1<=epochs<=24
+          subprocess.check_call([sys.executable,"lnr/train.py","--pairs",str(pairs),"--epochs",str(epochs),"--workers","4","--spp","32","--neural-depth-pairs","512","--val","128","--width","160","--height","96","--seed-start","100000","--lr","0.00035","--resume","lnr/stage1/lnr.pt","--budget-minutes","100","--out","lnr/output"])
           PY
       - name: Verify trained checkpoint and package
         run: |
@@ -75,23 +97,26 @@ jobs:
               print("::warning::Model does not outperform the oracle global RGB adjustment.")
           if not report["improves_spatial"]:
               print("::warning::No improvement in spatial lighting residuals.")
-          if not report["improves_indirect"]:
-              print("::warning::Diffuse indirect head did not improve active-region error.")
-          if not report["improves_specular"]:
-              print("::warning::Specular head did not improve active-region error.")
+          if not report["improves_gi_chroma"]:
+              print("::warning::GI chroma head did not improve active-region error.")
+          if not report["improves_receivers"]:
+              print("::warning::No improvement in colored lighting on neutral receivers.")
           if report["neural_depth"]["error"]:
               print("::warning::Neural depth preprocessing failed; used proxy depth.")
-          dst=pathlib.Path("package/lnr-v0.3")
+          dst=pathlib.Path("package/lnr-v0.4")
           dst.mkdir(parents=True,exist_ok=True)
           for f in ["model.py","runtime.py","Start-LNR.bat","README.md"]:
               shutil.copy(pathlib.Path("lnr")/f,dst/f)
           shutil.copy("vision/window_capture.py",dst/"window_capture.py")
           for f in ["lnr.pt","metrics.json","validation.png","components.png"]:
               shutil.copy(root/f,dst/f)
+          for f in ["emissive_validation.png","emissive_components.png"]:
+              if (root/f).exists():shutil.copy(root/f,dst/f)
+          shutil.copy("lnr/stage1/metrics.json",dst/"stage1_metrics.json")
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: LumenNeuralRendering-0.3-Windows-x64
+          name: LumenNeuralRendering-0.4-Windows-x64
           path: package/
           if-no-files-found: error
           retention-days: 30
