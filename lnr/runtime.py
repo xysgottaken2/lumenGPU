@@ -69,7 +69,7 @@ class DepthWorker:
 def load_model(path,device):
     if not path.is_file():raise RuntimeError("Missing trained lnr.pt. Download a successful CI artifact, not only source code.")
     ck=torch.load(path,map_location="cpu",weights_only=True)
-    if ck.get("version")!=1:raise RuntimeError("Incompatible LNR model version")
+    if ck.get("version")!=2:raise RuntimeError("Incompatible LNR model version")
     model=LNR().eval()
     model.load_state_dict(ck["model"],strict=True)
     return model.to(device)
@@ -93,7 +93,7 @@ def main():
     p.add_argument("--depth-size",type=int,choices=[196,280,392],default=280)
     p.add_argument("--depth-hz",type=float,default=4.)
     p.add_argument("--hz",type=float,default=30.)
-    p.add_argument("--strength",type=float,default=.8)
+    p.add_argument("--strength",type=float,default=1.)
     p.add_argument("--image",type=Path,help="Test on an explicitly supplied local still image")
     p.add_argument("--output",type=Path,help="Write still-image result only")
     args=p.parse_args()
@@ -103,10 +103,10 @@ def main():
     if device=="cuda" and not torch.cuda.is_available():raise RuntimeError("CUDA not available")
     torch.set_num_threads(2);cv2.setNumThreads(2)
     model=load_model(args.weights,device)
-    print("LNR v0.1 | inference:",device,flush=True)
+    print("LNR v0.2 | inference:",device,flush=True)
     worker=DepthWorker(device,args.depth_size)
     capture=None
-    title="Lumen Neural Rendering - F8 comparison / Q exit"
+    title="Lumen Neural Rendering 0.2 - F8 comparison / Q exit"
     try:
         if args.image:
             frame=cv2.imread(str(args.image))
@@ -135,7 +135,7 @@ def main():
         stamp=time.monotonic();last_depth=-1e9;last_frame=None;n=0;enabled=True;status="waiting"
         while True:
             start=time.monotonic()
-            if capture.key(0x77) and capture.hotkeys_allowed():enabled=not enabled
+            if capture.key(0x77) and capture.hotkeys_allowed():enabled=not enabled;print("Neural relighting enabled" if enabled else "Original comparison enabled",flush=True)
             frame=capture.read()
             if frame is not None:
                 small=cv2.resize(frame,size_for(frame,args.width),interpolation=cv2.INTER_AREA)
