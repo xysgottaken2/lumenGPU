@@ -39,68 +39,101 @@ class Pairs(Dataset):
             if torch.rand(())<.5:x=x.flip(-1);y=y.flip(-1);d=d.flip(-1)
         return torch.cat((x,d)),y
 
+def chroma(t):
+    return t-t.mean(1,keepdim=True)
+
+def local(t):
+    return t-t.mean((2,3),keepdim=True)
+
+def training_loss(x,pred,y):
+    residual=y-x
+    error=pred-y
+    # Prioritize locations where actual light transport changes the source.
+    importance=1+3*local(residual).abs().mean(1,keepdim=True).detach().clamp(0,.35)
+    weighted=(error.abs()*importance).mean()
+    spatial=local(error).abs().mean()
+    color=local(chroma(error)).abs().mean()
+    dx=error[:,:,:,1:]-error[:,:,:,:-1]
+    dy=error[:,:,1:,:]-error[:,:,:-1,:]
+    return weighted+.65*spatial+.45*color+.15*(dx.abs().mean()+dy.abs().mean())
+
 def evaluate(model,loader,device,out=None):
-    model.eval();err=base=0.;n=0;examples=[]
+    model.eval();err=base=oracle=spatial=spatial_base=color=color_base=0.;n=0;examples=[]
     with torch.inference_mode():
         for x,y in loader:
             x,y=x.to(device),y.to(device)
             pred=apply_residual(x[:,:3],model(x))
-            err+=(pred-y).abs().sum().item();base+=(x[:,:3]-y).abs().sum().item();n+=y.numel()
+            src=x[:,:3]
+            # Oracle per-image global RGB correction: impossible to know at runtime,
+            # but a useful brightness/tint-only benchmark.
+            flat=(src+(y-src).mean((2,3),keepdim=True)).clamp(0,1)
+            err+=(pred-y).abs().sum().item();base+=(src-y).abs().sum().item()
+            oracle+=(flat-y).abs().sum().item()
+            spatial+=local(pred-y).abs().sum().item();spatial_base+=local(src-y).abs().sum().item()
+            color+=local(chroma(pred-y)).abs().sum().item();color_base+=local(chroma(src-y)).abs().sum().item()
+            n+=y.numel()
             if len(examples)<6:
                 for i in range(min(6-len(examples),len(x))):
                     examples.append(torch.cat((x[i,:3],pred[i],y[i]),2).cpu())
     if out and examples:
         img=torch.cat(examples,1).permute(1,2,0).numpy()
         Image.fromarray(np.uint8(np.clip(img*255,0,255))).save(out)
-    return err/n,base/n
+    return dict(validation_mae=err/n,unmodified_mae=base/n,oracle_global_rgb_mae=oracle/n,
+                spatial_mae=spatial/n,unmodified_spatial_mae=spatial_base/n,
+                spatial_chroma_mae=color/n,unmodified_spatial_chroma_mae=color_base/n,
+                score=(err+.65*spatial+.45*color)/n)
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--pairs",type=int,default=768);p.add_argument("--val",type=int,default=64)
-    p.add_argument("--spp",type=int,default=8);p.add_argument("--epochs",type=int,default=12)
-    p.add_argument("--width",type=int,default=128);p.add_argument("--height",type=int,default=80)
-    p.add_argument("--workers",type=int,default=2);p.add_argument("--device",default="cpu")
+    p.add_argument("--pairs",type=int,default=2048);p.add_argument("--val",type=int,default=128)
+    p.add_argument("--spp",type=int,default=16);p.add_argument("--epochs",type=int,default=24)
+    p.add_argument("--width",type=int,default=160);p.add_argument("--height",type=int,default=96)
+    p.add_argument("--workers",type=int,default=4);p.add_argument("--batch",type=int,default=8);p.add_argument("--device",default="cpu")
     p.add_argument("--out",type=Path,default=Path("lnr/output"));p.add_argument("--resume",type=Path)
     args=p.parse_args()
-    if min(args.pairs,args.val,args.spp,args.epochs,args.workers)<1 or min(args.width,args.height)<16 or args.width%8 or args.height%8:p.error("positive counts, dimensions divisible by 8")
+    if min(args.pairs,args.val,args.spp,args.epochs,args.workers,args.batch)<1 or min(args.width,args.height)<16 or args.width%8 or args.height%8:p.error("positive counts, dimensions divisible by 8")
     torch.set_num_threads(min(4,max(1,args.workers)));torch.manual_seed(42)
     args.out.mkdir(parents=True,exist_ok=True)
     start=time.monotonic()
     # Distinct scene seeds; train images never reused in validation.
     train=generate(args.pairs,0,args.width,args.height,args.spp,args.workers)
-    val=generate(args.val,900000,args.width,args.height,max(16,args.spp),args.workers)
-    tr=DataLoader(Pairs(train,True),batch_size=8,shuffle=True,num_workers=0)
-    va=DataLoader(Pairs(val),batch_size=8,num_workers=0)
+    val=generate(args.val,900000,args.width,args.height,max(32,args.spp),args.workers)
+    tr=DataLoader(Pairs(train,True),batch_size=args.batch,shuffle=True,num_workers=0)
+    va=DataLoader(Pairs(val),batch_size=args.batch,num_workers=0)
     model=LNR().to(args.device)
     opt=torch.optim.AdamW(model.parameters(),lr=.001,weight_decay=1e-4)
     if args.resume:
         ck=torch.load(args.resume,map_location="cpu",weights_only=True)
         model.load_state_dict(ck["model"])
     best=float("inf");history=[]
+    scheduler=torch.optim.lr_scheduler.CosineAnnealingLR(opt,T_max=args.epochs,eta_min=.00008)
     for epoch in range(args.epochs):
         model.train();total=0.
         for x,y in tr:
             x,y=x.to(args.device),y.to(args.device)
             pred=apply_residual(x[:,:3],model(x))
-            loss=F.l1_loss(pred,y)+.12*F.l1_loss(pred[:,:,:,1:]-pred[:,:,:,:-1],y[:,:,:,1:]-y[:,:,:,:-1])
+            loss=training_loss(x[:,:3],pred,y)
             if not torch.isfinite(loss):raise RuntimeError("non-finite loss")
             opt.zero_grad(set_to_none=True);loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(),1.)
             opt.step();total+=loss.item()
-        err,base=evaluate(model,va,args.device)
-        row=dict(epoch=epoch+1,loss=total/len(tr),validation_mae=err,unmodified_mae=base)
+        metrics=evaluate(model,va,args.device)
+        row=dict(epoch=epoch+1,loss=total/len(tr),**metrics)
         history.append(row);print(json.dumps(row),flush=True)
-        if err<best:
-            best=err
-            torch.save(dict(model={k:v.detach().cpu() for k,v in model.state_dict().items()},version=1),args.out/"lnr.pt")
+        if metrics["score"]<best:
+            best=metrics["score"]
+            torch.save(dict(model={k:v.detach().cpu() for k,v in model.state_dict().items()},version=2),args.out/"lnr.pt")
+        scheduler.step()
     ck=torch.load(args.out/"lnr.pt",map_location="cpu",weights_only=True)
     model.load_state_dict(ck["model"])
-    err,base=evaluate(model,va,args.device,args.out/"validation.png")
-    report=dict(version=1,pairs=args.pairs,validation_pairs=args.val,spp=args.spp,
+    metrics=evaluate(model,va,args.device,args.out/"validation.png")
+    report=dict(version=2,pairs=args.pairs,validation_pairs=args.val,spp=args.spp,
                 epochs=args.epochs,width=args.width,height=args.height,
-                parameters=sum(p.numel() for p in model.parameters()),validation_mae=err,
-                unmodified_mae=base,beats_baseline=err<base,seconds=time.monotonic()-start,history=history)
+                parameters=sum(p.numel() for p in model.parameters()),**metrics,beats_baseline=metrics["validation_mae"]<metrics["unmodified_mae"],
+                beats_global_rgb=metrics["validation_mae"]<metrics["oracle_global_rgb_mae"],
+                improves_spatial=metrics["spatial_mae"]<metrics["unmodified_spatial_mae"],
+                seconds=time.monotonic()-start,history=history)
     (args.out/"metrics.json").write_text(json.dumps(report,indent=2))
     print(json.dumps(report,indent=2),flush=True)
-    if not np.isfinite(err):raise RuntimeError("invalid validation")
+    if not np.isfinite(metrics["score"]):raise RuntimeError("invalid validation")
 if __name__=="__main__":main()
