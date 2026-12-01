@@ -12,7 +12,7 @@ from synth import pair
 
 def task(item):
     seed,w,h,spp=item
-    return pair(seed,w,h,spp)
+    return pair(seed,w,h,spp,components=True)
 
 def generate(count,start,w,h,spp,workers):
     jobs=[(start+i,w,h,spp) for i in range(count)]
@@ -24,20 +24,21 @@ def generate(count,start,w,h,spp,workers):
     return tuple(np.stack(z) for z in zip(*images))
 
 class Pairs(Dataset):
-    def __init__(self,data,augment=False):self.x,self.y,self.d=data;self.augment=augment
+    def __init__(self,data,augment=False):self.x,self.y,self.d,self.parts=data;self.augment=augment
     def __len__(self):return len(self.x)
     def __getitem__(self,i):
         x=torch.from_numpy(self.x[i].copy()).permute(2,0,1).float()/255
         y=torch.from_numpy(self.y[i].copy()).permute(2,0,1).float()/255
         d=torch.from_numpy(self.d[i].copy())[None].float()/255
+        parts=torch.from_numpy(self.parts[i].copy()).permute(2,0,1).float().reshape(3,3,*d.shape[-2:])/4096.
         if self.augment:
             # Simulate imperfect relative neural depth, not perfect engine buffers.
             if torch.rand(())<.7:
                 d=F.interpolate(F.avg_pool2d(d[None],4),size=d.shape[-2:],mode="bilinear",align_corners=False)[0]
                 d=(d*(.8+.4*torch.rand(()))+.03*torch.randn_like(d)).clamp(0,1)
             if torch.rand(())<.12:d.zero_()
-            if torch.rand(())<.5:x=x.flip(-1);y=y.flip(-1);d=d.flip(-1)
-        return torch.cat((x,d)),y
+            if torch.rand(())<.5:x=x.flip(-1);y=y.flip(-1);d=d.flip(-1);parts=parts.flip(-1)
+        return torch.cat((x,d)),y,parts
 
 def chroma(t):
     return t-t.mean(1,keepdim=True)
@@ -57,12 +58,23 @@ def training_loss(x,pred,y):
     dy=error[:,:,1:,:]-error[:,:,:-1,:]
     return weighted+.65*spatial+.45*color+.15*(dx.abs().mean()+dy.abs().mean())
 
+def component_loss(pred,truth):
+    # Normalize each contribution, so sparse reflections do not get ignored.
+    error=pred-truth
+    weighted=(error.abs()*(1+5*truth.abs().detach().clamp(0,.5))).mean((0,2,3,4))
+    spatial=(error-error.mean((-2,-1),keepdim=True)).abs().mean((0,2,3,4))
+    chrom=(error-error.mean(2,keepdim=True))
+    chrom=(chrom-chrom.mean((-2,-1),keepdim=True)).abs().mean((0,2,3,4))
+    return (weighted+1.2*spatial+.65*chrom).mean()
+
 def evaluate(model,loader,device,out=None):
-    model.eval();err=base=oracle=spatial=spatial_base=color=color_base=0.;n=0;examples=[]
+    model.eval();err=base=oracle=spatial=spatial_base=color=color_base=0.;n=0;examples=[];panels=[]
+    ce=torch.zeros(3,dtype=torch.float64);cb=ce.clone();active_err=ce.clone();active_base=ce.clone();active_count=ce.clone()
     with torch.inference_mode():
-        for x,y in loader:
-            x,y=x.to(device),y.to(device)
-            pred=apply_residual(x[:,:3],model(x))
+        for x,y,parts in loader:
+            x,y,parts=x.to(device),y.to(device),parts.to(device)
+            heads=model.components(x)
+            pred=apply_residual(x[:,:3],heads.sum(1))
             src=x[:,:3]
             # Oracle per-image global RGB correction: impossible to know at runtime,
             # but a useful brightness/tint-only benchmark.
@@ -72,21 +84,34 @@ def evaluate(model,loader,device,out=None):
             spatial+=local(pred-y).abs().sum().item();spatial_base+=local(src-y).abs().sum().item()
             color+=local(chroma(pred-y)).abs().sum().item();color_base+=local(chroma(src-y)).abs().sum().item()
             n+=y.numel()
+            ae=(heads-parts).abs();mask=parts.abs()>.05
+            ce+=ae.sum((0,2,3,4)).double().cpu();cb+=parts.abs().sum((0,2,3,4)).double().cpu()
+            active_err+=(ae*mask).sum((0,2,3,4)).double().cpu()
+            active_base+=(parts.abs()*mask).sum((0,2,3,4)).double().cpu()
+            active_count+=mask.sum((0,2,3,4)).double().cpu()
             if len(examples)<6:
                 for i in range(min(6-len(examples),len(x))):
                     examples.append(torch.cat((x[i,:3],pred[i],y[i]),2).cpu())
+                    panels.append(torch.cat([(.5+2*z).clamp(0,1) for j in range(3) for z in (heads[i,j],parts[i,j])],2).cpu())
     if out and examples:
         img=torch.cat(examples,1).permute(1,2,0).numpy()
         Image.fromarray(np.uint8(np.clip(img*255,0,255))).save(out)
-    return dict(validation_mae=err/n,unmodified_mae=base/n,oracle_global_rgb_mae=oracle/n,
+        atlas=torch.cat(panels,1).permute(1,2,0).numpy()
+        Image.fromarray(np.uint8(np.clip(atlas*255,0,255))).save(Path(out).with_name("components.png"))
+    names=("direct","indirect","specular")
+    component_metrics={name:dict(mae=float(ce[j]/n),zero_mae=float(cb[j]/n),
+        active_mae=float(active_err[j]/max(1.,active_count[j])),
+        active_zero_mae=float(active_base[j]/max(1.,active_count[j])),
+        active_count=int(active_count[j])) for j,name in enumerate(names)}
+    return dict(component_metrics=component_metrics,validation_mae=err/n,unmodified_mae=base/n,oracle_global_rgb_mae=oracle/n,
                 spatial_mae=spatial/n,unmodified_spatial_mae=spatial_base/n,
                 spatial_chroma_mae=color/n,unmodified_spatial_chroma_mae=color_base/n,
-                score=(err+.65*spatial+.45*color)/n)
+                score=(.65*err+1.6*spatial+1.0*color+float(ce.mean())*.65)/n)
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--pairs",type=int,default=2048);p.add_argument("--val",type=int,default=128)
-    p.add_argument("--spp",type=int,default=16);p.add_argument("--epochs",type=int,default=24)
+    p.add_argument("--pairs",type=int,default=1536);p.add_argument("--val",type=int,default=128)
+    p.add_argument("--spp",type=int,default=32);p.add_argument("--epochs",type=int,default=24)
     p.add_argument("--width",type=int,default=160);p.add_argument("--height",type=int,default=96)
     p.add_argument("--workers",type=int,default=4);p.add_argument("--batch",type=int,default=8);p.add_argument("--device",default="cpu")
     p.add_argument("--budget-minutes",type=float,default=200.)
@@ -98,7 +123,7 @@ def main():
     start=time.monotonic()
     # Distinct scene seeds; train images never reused in validation.
     train=generate(args.pairs,0,args.width,args.height,args.spp,args.workers)
-    val=generate(args.val,900000,args.width,args.height,max(32,args.spp),args.workers)
+    val=generate(args.val,900000,args.width,args.height,max(64,args.spp),args.workers)
     tr=DataLoader(Pairs(train,True),batch_size=args.batch,shuffle=True,num_workers=0)
     va=DataLoader(Pairs(val),batch_size=args.batch,num_workers=0)
     model=LNR().to(args.device)
@@ -110,10 +135,11 @@ def main():
     scheduler=torch.optim.lr_scheduler.CosineAnnealingLR(opt,T_max=args.epochs,eta_min=.00008)
     for epoch in range(args.epochs):
         model.train();total=0.
-        for x,y in tr:
-            x,y=x.to(args.device),y.to(args.device)
-            pred=apply_residual(x[:,:3],model(x))
-            loss=training_loss(x[:,:3],pred,y)
+        for x,y,parts in tr:
+            x,y,parts=x.to(args.device),y.to(args.device),parts.to(args.device)
+            heads=model.components(x)
+            pred=apply_residual(x[:,:3],heads.sum(1))
+            loss=.65*training_loss(x[:,:3],pred,y)+2.5*component_loss(heads,parts)
             if not torch.isfinite(loss):raise RuntimeError("non-finite loss")
             opt.zero_grad(set_to_none=True);loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(),1.)
@@ -123,7 +149,7 @@ def main():
         history.append(row);print(json.dumps(row),flush=True)
         if metrics["score"]<best:
             best=metrics["score"]
-            torch.save(dict(model={k:v.detach().cpu() for k,v in model.state_dict().items()},version=2),args.out/"lnr.pt")
+            torch.save(dict(model={k:v.detach().cpu() for k,v in model.state_dict().items()},version=3),args.out/"lnr.pt")
         scheduler.step()
         if time.monotonic()-start>=args.budget_minutes*60:
             print("Training time budget reached; packaging best completed epoch",flush=True)
@@ -131,11 +157,13 @@ def main():
     ck=torch.load(args.out/"lnr.pt",map_location="cpu",weights_only=True)
     model.load_state_dict(ck["model"])
     metrics=evaluate(model,va,args.device,args.out/"validation.png")
-    report=dict(version=2,pairs=args.pairs,validation_pairs=args.val,spp=args.spp,
+    report=dict(version=3,pairs=args.pairs,validation_pairs=args.val,spp=args.spp,
                 epochs=len(history),requested_epochs=args.epochs,width=args.width,height=args.height,
                 parameters=sum(p.numel() for p in model.parameters()),**metrics,beats_baseline=metrics["validation_mae"]<metrics["unmodified_mae"],
                 beats_global_rgb=metrics["validation_mae"]<metrics["oracle_global_rgb_mae"],
                 improves_spatial=metrics["spatial_mae"]<metrics["unmodified_spatial_mae"],
+                improves_indirect=metrics['component_metrics']['indirect']['active_mae']<metrics['component_metrics']['indirect']['active_zero_mae'],
+                improves_specular=metrics['component_metrics']['specular']['active_mae']<metrics['component_metrics']['specular']['active_zero_mae'],
                 seconds=time.monotonic()-start,history=history)
     (args.out/"metrics.json").write_text(json.dumps(report,indent=2))
     print(json.dumps(report,indent=2),flush=True)
