@@ -1,3 +1,9 @@
+# Lumen Vision Hybrid v0.1 (experimental branch)
+
+[Vision setup and limitations](vision/README.md) | [Windows builds](../../actions)
+
+Local visible-frame depth estimation and persistent triangle reconstruction feed the existing DXR renderer. This is not an official Roblox integration. The underlying renderer history follows.
+
 # LUMEN GPU 0.8 — day/night and wavelet preview
 
 [Windows builds](../../actions) | [Setup](README.txt)
