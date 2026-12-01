@@ -105,6 +105,27 @@ def compose(frame,a,mode,args):
     rgb=src*(1-weight)+rgb*weight
     return np.uint8(np.clip(rgb[:,:,::-1]*255,0,255))
 
+def accumulate_static(current,previous):
+    # No pose tracking or reprojection. Only reuse light samples when snapshots
+    # are nearly identical and their depth/normal/primitive IDs agree.
+    if previous is None or previous["source"].shape!=current["source"].shape:return current
+    a=cv2.resize(current["source"],(64,36),interpolation=cv2.INTER_AREA).astype(np.float32)
+    b=cv2.resize(previous["source"],(64,36),interpolation=cv2.INTER_AREA).astype(np.float32)
+    if np.abs(a-b).mean()>2.:return current
+    z=current["depth"];old=previous["depth"]
+    if z.shape!=old.shape:return current
+    h,w=z.shape
+    source_diff=np.abs(cv2.resize(current["source"],(w,h),interpolation=cv2.INTER_AREA).astype(np.float32)-
+                      cv2.resize(previous["source"],(w,h),interpolation=cv2.INTER_AREA).astype(np.float32)).mean(2)
+    good=(current["ids"]==previous["ids"])&(current["ids"]>=0)&(source_diff<4.)&(
+        np.abs(z-old)<.035*np.maximum(z,.1))&((current["normal"]*previous["normal"]).sum(2)>.98)
+    count=np.where(good,np.minimum(previous.get("samples",np.ones_like(z))+1,8),1)
+    blend=((count-1)/count)[:,:,None]
+    for k in ("full","direct","gi","specular"):
+        current[k]=current[k]*(1-blend)+previous[k]*blend
+    current["samples"]=count
+    return current
+
 class RenderWorker:
     def __init__(self,args,device):
         self.args=args;self.device=device
@@ -127,7 +148,9 @@ class RenderWorker:
                 if a is not None:
                     a["stamp"]=stamp
                     a["seconds"]=time.monotonic()-stamp
-                    with self.lock:self.latest=a
+                    with self.lock:
+                        if not self.args.no_accumulate:a=accumulate_static(a,self.latest)
+                        self.latest=a
                 self.error=None
             except Exception as e:
                 self.error=str(e)
@@ -165,6 +188,7 @@ def main():
     p.add_argument("--reflections",type=float,default=0.)
     p.add_argument("--roughness",type=float,default=.65)
     p.add_argument("--no-sky-mask",action="store_true")
+    p.add_argument("--no-accumulate",action="store_true")
     p.add_argument("--no-denoise",action="store_true")
     p.add_argument("--no-emitters",action="store_true")
     p.add_argument("--image",type=Path)
